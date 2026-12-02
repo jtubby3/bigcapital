@@ -848,6 +848,9 @@ export class PackingSlipsService {
     }
     return true;
   }
+  async attachMatch(id: number, invoiceId: number, version: number) {
+    return this.confirm(id, invoiceId, version, false, undefined, undefined, true);
+  }
   async confirm(
     id: number,
     invoiceId: number,
@@ -855,6 +858,7 @@ export class PackingSlipsService {
     manual = true,
     expectedFingerprint?: string,
     expectedAttempt?: number,
+    fromMatchedRow = false,
   ) {
     await this.access(true);
     if (!Number.isSafeInteger(invoiceId) || invoiceId < 1)
@@ -862,6 +866,19 @@ export class PackingSlipsService {
     const current = await this.slip(id),
       file = await this.file(current.fileId);
     await this.requireEditableBatch(file.batchId);
+    if (fromMatchedRow) {
+      requireVersion(current.version, version);
+      if (
+        file.status !== 'ready' ||
+        current.superseded ||
+        current.status !== 'review' ||
+        current.documentId ||
+        matchOutcome(current.evidence) !== 'automatic' ||
+        current.evidence.invoiceId !== invoiceId
+      ) {
+        throw new ConflictException('The match changed. Review this slip.');
+      }
+    }
     const buffer = await this.native.extract(
       await this.read(file.key),
       file.mime,
@@ -970,9 +987,9 @@ export class PackingSlipsService {
             version: slip.version + 1,
             evidence: JSON.stringify({
               ...evidence,
-              manualConfirmation: manual,
+              manualConfirmation: manual || fromMatchedRow,
             }),
-            confirmedBy: manual ? 'manual' : 'automatic',
+            confirmedBy: manual || fromMatchedRow ? 'manual' : 'automatic',
             userId: this.cls.get('userId'),
             error: null,
           });

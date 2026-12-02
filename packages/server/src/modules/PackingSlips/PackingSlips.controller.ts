@@ -21,6 +21,7 @@ import { AuthorizationGuard } from '../Roles/Authorization.guard';
 import { PackingSlipsGuard } from './PackingSlips.guard';
 import { PackingSlipsService } from './PackingSlips.service';
 import {
+  AttachPackingSlipMatchDto,
   ConfirmPackingSlipDto,
   PackingSlipVersionDto,
   RegroupPackingSlipsDto,
@@ -131,6 +132,12 @@ export class PackingSlipsController {
       true,
       body.invoiceFingerprint,
     );
+  }
+  @Post('slips/:id/attach-match') @HttpCode(200) attachMatch(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: AttachPackingSlipMatchDto,
+  ) {
+    return this.slips.attachMatch(id, body.invoiceId, body.version);
   }
   @Post('slips/:id/detach') @HttpCode(200) detach(
     @Param('id', ParseIntPipe) id: number,

@@ -9,7 +9,7 @@ import {
   Tag,
   TextArea,
 } from '@blueprintjs/core';
-import { useHistory, useLocation } from 'react-router-dom';
+import { Link, useHistory, useLocation } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   BatchSummary,
@@ -78,16 +78,20 @@ function ScanFileProgress({ file }: { file: ScanFile }) {
   );
 }
 
+function verifiedInvoiceMatch(slip: PackingSlip) {
+  const evidence = slip.evidence;
+  if (evidence?.verified)
+    return evidence.candidates.find(
+      (entry) => entry.invoiceId === evidence.invoiceId,
+    );
+}
+
 function invoiceMatchLabel(slip: PackingSlip) {
   if (slip.invoiceNo) return `${slip.invoiceNo} · ${slip.customerName || ''}`;
-  if (!slip.scanOutcome) return 'No confirmed invoice';
-  const evidence = slip.evidence;
-  const candidate = evidence?.candidates.find(
-    (entry) => entry.invoiceId === evidence.invoiceId,
-  );
-  return candidate && slip.scanOutcome !== 'review'
-    ? `${candidate.invoiceNo} · ${candidate.customerName}`
-    : 'No verified invoice';
+  const match = verifiedInvoiceMatch(slip);
+  if (match && slip.scanOutcome !== 'review')
+    return `${match.invoiceNo} · ${match.customerName}`;
+  return slip.scanOutcome ? 'No verified invoice' : 'No confirmed invoice';
 }
 
 export function PackingSlipsPage() {
@@ -488,82 +492,129 @@ export function PackingSlipsPage() {
                   )}
                   {current.slips
                     .filter((slip) => slip.fileId === file.id)
-                    .map((slip) => (
-                      <div className={styles.slip} key={slip.id}>
-                        <div>
-                          <strong>Pages {slip.pages.join(', ')}</strong>{' '}
-                          <Tag
-                            intent={
-                              slip.status === 'attached' ||
-                              slip.scanOutcome === 'automatic'
-                                ? Intent.SUCCESS
-                                : ['review', 'stale'].includes(slip.status)
-                                  ? Intent.WARNING
-                                  : Intent.NONE
-                            }
-                          >
-                            {slip.scanOutcome
-                              ? outcomeText[slip.scanOutcome]
-                              : slip.status === 'attached'
-                                ? 'Confirmed'
-                                : ['review', 'stale'].includes(slip.status)
-                                  ? 'Needs review'
-                                  : slip.status}
-                          </Tag>
-                          <p>{invoiceMatchLabel(slip)}</p>
-                          <Evidence slip={slip} />
-                          {slip.error && (
-                            <Callout intent={Intent.WARNING}>
-                              {slip.error}
-                            </Callout>
-                          )}
-                        </div>
-                        <div className={styles.buttons}>
-                          <Button onClick={() => setPreview(slip)}>
-                            Preview PDF
-                          </Button>
-                          <Button
-                            intent={Intent.PRIMARY}
-                            disabled={busy}
-                            onClick={() => setReview(slip)}
-                          >
-                            Review invoice
-                          </Button>
-                          {!current.scanOnly &&
-                            canRemove &&
-                            ['attached', 'stale'].includes(slip.status) && (
+                    .map((slip) => {
+                      const match =
+                        canEdit &&
+                        !current.scanOnly &&
+                        !current.cancelled &&
+                        file.status === 'ready' &&
+                        slip.status === 'review' &&
+                        !slip.invoiceId &&
+                        !slip.evidence?.paddleSuggestion &&
+                        verifiedInvoiceMatch(slip);
+                      const attached =
+                        slip.status === 'attached' &&
+                        slip.invoiceId &&
+                        slip.invoiceNo;
+                      return (
+                        <div className={styles.slip} key={slip.id}>
+                          <div>
+                            <strong>Pages {slip.pages.join(', ')}</strong>{' '}
+                            <Tag
+                              intent={
+                                slip.status === 'attached' ||
+                                slip.scanOutcome === 'automatic'
+                                  ? Intent.SUCCESS
+                                  : ['review', 'stale'].includes(slip.status)
+                                    ? Intent.WARNING
+                                    : Intent.NONE
+                              }
+                            >
+                              {slip.scanOutcome
+                                ? outcomeText[slip.scanOutcome]
+                                : slip.status === 'attached'
+                                  ? attached
+                                    ? `Attached to invoice #${slip.invoiceNo}`
+                                    : 'Confirmed'
+                                  : match
+                                    ? 'Ready to attach'
+                                    : ['review', 'stale'].includes(slip.status)
+                                      ? 'Needs review'
+                                      : slip.status}
+                            </Tag>
+                            <p>{invoiceMatchLabel(slip)}</p>
+                            <Evidence slip={slip} />
+                            {slip.error && (
+                              <Callout intent={Intent.WARNING}>
+                                {slip.error}
+                              </Callout>
+                            )}
+                          </div>
+                          <div className={styles.buttons}>
+                            <Button onClick={() => setPreview(slip)}>
+                              Preview PDF
+                            </Button>
+                            {match && (
                               <Button
+                                intent={Intent.PRIMARY}
                                 disabled={busy}
                                 onClick={() =>
-                                  run(() =>
-                                    api.post(`/slips/${slip.id}/detach`, {
+                                  run(async () => {
+                                    const result = await api.post<{
+                                      status: 'attached' | 'duplicate';
+                                    }>(`/slips/${slip.id}/attach-match`, {
+                                      invoiceId: match.invoiceId,
                                       version: slip.version,
-                                    }),
-                                  )
+                                    });
+                                    if (result.status === 'duplicate') {
+                                      throw new Error(
+                                        'These pages are already attached as another packing slip.',
+                                      );
+                                    }
+                                  })
                                 }
                               >
-                                Detach
+                                Attach to invoice #{match.invoiceNo}
                               </Button>
                             )}
-                          {!current.scanOnly &&
-                            canRemove &&
-                            slip.status !== 'ignored' && (
-                              <Button
-                                disabled={busy}
-                                onClick={() =>
-                                  run(() =>
-                                    api.post(`/slips/${slip.id}/ignore`, {
-                                      version: slip.version,
-                                    }),
-                                  )
-                                }
-                              >
-                                Ignore
-                              </Button>
+                            {attached && (
+                              <Link to={`/invoices/${slip.invoiceId}/edit`}>
+                                Open invoice
+                              </Link>
                             )}
+                            <Button
+                              intent={match ? Intent.NONE : Intent.PRIMARY}
+                              disabled={busy}
+                              onClick={() => setReview(slip)}
+                            >
+                              Review invoice
+                            </Button>
+                            {!current.scanOnly &&
+                              canRemove &&
+                              ['attached', 'stale'].includes(slip.status) && (
+                                <Button
+                                  disabled={busy}
+                                  onClick={() =>
+                                    run(() =>
+                                      api.post(`/slips/${slip.id}/detach`, {
+                                        version: slip.version,
+                                      }),
+                                    )
+                                  }
+                                >
+                                  Detach
+                                </Button>
+                              )}
+                            {!current.scanOnly &&
+                              canRemove &&
+                              slip.status !== 'ignored' && (
+                                <Button
+                                  disabled={busy}
+                                  onClick={() =>
+                                    run(() =>
+                                      api.post(`/slips/${slip.id}/ignore`, {
+                                        version: slip.version,
+                                      }),
+                                    )
+                                  }
+                                >
+                                  Ignore
+                                </Button>
+                              )}
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                 </article>
               ))}
             </>

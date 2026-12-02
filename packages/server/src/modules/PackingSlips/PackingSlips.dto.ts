@@ -15,6 +15,9 @@ export class ConfirmPackingSlipDto {
 export class PackingSlipVersionDto {
   @ApiProperty() @IsInt() @Min(1) version: number;
 }
+export class AttachPackingSlipMatchDto extends PackingSlipVersionDto {
+  @ApiProperty() @IsInt() @Min(1) invoiceId: number;
+}
 export class RegroupPackingSlipsDto {
   @ApiProperty({
     type: 'array',

@@ -277,6 +277,31 @@ describe('saved scan recovery', () => {
   });
 });
 
+describe('attaching a verified match from its row', () => {
+  it.each(['attached', 'scan-only', 'different invoice', 'unverified'])(
+    'does not read or attach pages for a %s row',
+    async (reason) => {
+      const { service, slip } = fixture();
+      Object.assign(slip, {
+        status: reason === 'attached' ? 'attached' : 'review',
+        documentId: reason === 'attached' ? 9 : null,
+        evidence: {
+          verified: reason !== 'unverified',
+          invoiceId: reason === 'different invoice' ? 2 : 1,
+        },
+      });
+      Object.assign(service, {
+        file: async () => ({ batchId: 9, key: 'source', status: 'ready' }),
+        batch: async () => ({ id: 9, scanOnly: reason === 'scan-only' }),
+      });
+      await expect(async () => service.attachMatch(7, 1, 2)).rejects.toThrow(
+        reason === 'scan-only' ? /scan-only batch/ : /review this slip/i,
+      );
+      expect(service['read']).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe('scan progress', () => {
   it('includes progress only for files currently processing', async () => {
     const { service } = fixture();
