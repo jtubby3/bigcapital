@@ -1,0 +1,74 @@
+name: Production PDF Preview
+on:
+  push:
+    branches: [codex/production-pdf-preview-20261202]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: production-pdf-preview-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Test and publish production hotfix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      HUSKY: '0'
+      NX_DAEMON: 'false'
+      NX_SKIP_NX_CACHE: 'true'
+      NODE_OPTIONS: --max-old-space-size=6144
+      SERVER_BASE: docker.io/bigcapitalhq/server@sha256:dbedc06ad149726910bf86ca337acf4e435b7cc2e5ac3dcb8e1c60a876a3ddc0
+      WEBAPP_BASE: docker.io/bigcapitalhq/webapp@sha256:7ce33209c225175264eca4a6adea9a398662ae1e3400d4d9a6857523cc2d4a56
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 18.20.8 }
+      - uses: pnpm/action-setup@v4
+        with: { version: 9.1.2 }
+      - name: Check source and install locked dependencies
+        run: |
+          python3 deployment/check-source-secrets.py
+          pnpm install --frozen-lockfile
+      - name: Build and test the v0.25.45 hotfix
+        run: |
+          pnpm run build:shared
+          pnpm --filter @bigcapital/server exec jest --runInBand --runTestsByPath src/modules/Attachments/Attachments.controller.spec.ts
+          pnpm --filter @bigcapital/server run build
+          pnpm --filter @bigcapital/webapp run typecheck
+          pnpm --filter @bigcapital/webapp run build
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify and publish immutable image overlays
+        shell: bash
+        run: |
+          set -euo pipefail
+          context=$(mktemp -d)
+          mkdir "$context/server" "$context/webapp"
+          controller=packages/server/dist/modules/Attachments/Attachments.controller.js
+          cp "$controller" "$controller.map" "$context/server/"
+          cp -a packages/webapp/dist/. "$context/webapp/"
+          server="ghcr.io/$GITHUB_REPOSITORY/server:sha-$GITHUB_SHA"
+          webapp="ghcr.io/$GITHUB_REPOSITORY/webapp:sha-$GITHUB_SHA"
+          docker build --tag "$server" --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.base.name=$SERVER_BASE" -f - "$context/server" <<EOF
+          FROM $SERVER_BASE
+          COPY --chown=nodejs:nodejs Attachments.controller.js Attachments.controller.js.map /app/packages/server/dist/modules/Attachments/
+          EOF
+          docker build --tag "$webapp" --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.base.name=$WEBAPP_BASE" -f - "$context/webapp" <<EOF
+          FROM $WEBAPP_BASE
+          COPY --chown=nginx:nginx . /usr/share/nginx/html/
+          EOF
+          docker run --rm --network none --entrypoint node "$server" --check "/app/$controller"
+          docker run --rm --network none --workdir /app/packages/server --entrypoint node "$server" -e 'require("assert").strictEqual(require("mime-types").extension("application/pdf"), "pdf")'
+          docker run --rm --network none --entrypoint nginx "$webapp" -t
+          docker push "$server"
+          docker push "$webapp"
