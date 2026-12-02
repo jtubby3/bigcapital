@@ -1,6 +1,8 @@
 import {
   InvoiceCandidate,
   MatchResult,
+  PaddleHeaderRead,
+  PaddleRegion,
   RecognizedLine,
   ScanPage,
   SlipProposal,
@@ -993,6 +995,196 @@ function match(
       ? 'Competing invoices have the same delivery contents and date.'
       : 'No unique invoice satisfies conservative fallback verification; inspect candidate evidence.',
   );
+}
+
+interface PaddlePlan {
+  invoiceId: number;
+  invoiceNo: string;
+  originalNumber: RecognizedLine;
+  regions: [PaddleRegion, PaddleRegion];
+}
+
+const printedInvoiceDate = /^(?:invoice\s+date|date)\b\s*:?\s*/i;
+
+function crop(
+  kind: PaddleRegion['kind'],
+  x: number,
+  y: number,
+  right: number,
+  bottom: number,
+): PaddleRegion {
+  const left = Math.max(0, x);
+  const top = Math.max(0, y);
+  return {
+    kind,
+    x: left,
+    y: top,
+    width: Math.min(1, right) - left,
+    height: Math.min(1, bottom) - top,
+  };
+}
+
+function centerIn(line: RecognizedLine, region: PaddleRegion) {
+  const x = line.x + line.width / 2;
+  const y = line.y + line.height / 2;
+  return (
+    x >= region.x &&
+    x <= region.x + region.width &&
+    y >= region.y &&
+    y <= region.y + region.height
+  );
+}
+
+export function planPaddleRecovery(
+  page: ScanPage,
+  invoices: InvoiceCandidate[],
+): PaddlePlan | undefined {
+  const evidence = extract([page]);
+  const [number] = evidence.numbers;
+  const [ship] = evidence.addresses;
+  if (
+    !evidence.documentOk ||
+    !completeBoundary([page]) ||
+    evidence.numbers.length !== 1 ||
+    evidence.addresses.length !== 1 ||
+    number.confidence < 0.8 ||
+    ship.label.confidence < 0.75
+  )
+    return;
+  const invoiceNo = numberKey(number.text);
+  const destinations = invoices.filter(
+    (invoice) => numberKey(invoice.invoiceNo) === invoiceNo,
+  );
+  if (!invoiceNo || destinations.length !== 1 || !destinations[0].eligible)
+    return;
+
+  const n = number.label;
+  const address = ship.label;
+  // Only an inline invoice number and a separate delivery column have
+  // bounded crops that can be corroborated without guessing the layout.
+  if (
+    numberKey(n.text.replace(invoiceLabel, '')) !== invoiceNo ||
+    address.x >= n.x - 0.15 ||
+    Math.abs(n.y - address.y) > 0.045 ||
+    n.y < 0.09 ||
+    n.y > 0.36
+  )
+    return;
+
+  const candidateDate = dateKey(destinations[0].invoiceDate);
+  const printedDates = evidence.headers[0].lines.filter(
+    (line) =>
+      /^invoice\s+date\b/i.test(line.text) ||
+      (printedInvoiceDate.test(line.text) &&
+        line.y > n.y &&
+        line.y - n.y < 0.055 &&
+        Math.abs(line.x - n.x) < 0.075),
+  );
+  if (
+    printedDates.some(
+      (line) =>
+        !candidateDate ||
+        dateKey(line.text.replace(printedInvoiceDate, '')) !== candidateDate,
+    )
+  )
+    return;
+
+  // Stabilize the crop across small variations in the first reader's boxes.
+  const edge = (value: number) => Math.round(value * 1000) / 1000;
+  const left = edge(address.x - 0.01);
+  const top = edge(address.y - 0.009);
+  const right = edge(Math.min(address.x + 0.235, n.x - 0.021));
+  const block = page.lines
+    .filter(
+      (line) =>
+        line.y > address.y &&
+        line.y < address.y + 0.126 &&
+        Math.abs(line.x - address.x) <= 0.036 &&
+        line.x + line.width <= right &&
+        !anyField(line.text) &&
+        !tableHeader.test(line.text),
+    )
+    .sort((a, b) => a.y - b.y);
+  if (block.length < 2 || block.length > 8) return;
+  const last = block.at(-1);
+  const shipRegion = crop(
+    'ship',
+    left,
+    top,
+    right,
+    edge(last.y + last.height + 0.0085),
+  );
+  const numberRegion = crop(
+    'number',
+    n.x - 0.016,
+    n.y - 0.009,
+    n.x + n.width + 0.025,
+    n.y + n.height + 0.01,
+  );
+  if (
+    shipRegion.width < 0.16 ||
+    shipRegion.height < 0.037 ||
+    numberRegion.height > 0.08
+  )
+    return;
+  return {
+    invoiceId: destinations[0].id,
+    invoiceNo,
+    originalNumber: n,
+    regions: [numberRegion, shipRegion],
+  };
+}
+
+export function mergePaddleRecovery(
+  page: ScanPage,
+  plan: PaddlePlan,
+  read: PaddleHeaderRead,
+): ScanPage | undefined {
+  const [numberRegion, shipRegion] = plan.regions;
+  const numbers = read.number.filter((line) => invoiceLabel.test(line.text));
+  if (
+    numbers.length !== 1 ||
+    numbers[0].confidence < CONFIDENCE ||
+    !centerIn(numbers[0], numberRegion) ||
+    numberKey(numbers[0].text.replace(invoiceLabel, '')) !== plan.invoiceNo
+  )
+    return;
+  if (
+    read.ship.length < 3 ||
+    read.ship.length > 10 ||
+    read.ship.filter((line) => addressLabel.test(line.text)).length !== 1 ||
+    read.ship.some(
+      (line) => line.confidence < CONFIDENCE || !centerIn(line, shipRegion),
+    )
+  )
+    return;
+
+  const firstPass = page.lines.filter((line) => centerIn(line, shipRegion));
+  const reread = new Set(read.ship.map((line) => words(line.text)));
+  if (
+    firstPass.some(
+      (line) => line.confidence >= CONFIDENCE && !reread.has(words(line.text)),
+    )
+  )
+    return;
+
+  const original = plan.originalNumber;
+  return {
+    page: page.page,
+    lines: [
+      ...page.lines.filter(
+        (line) =>
+          !centerIn(line, shipRegion) &&
+          !(
+            line.x === original.x &&
+            line.y === original.y &&
+            line.text.trim() === original.text
+          ),
+      ),
+      numbers[0],
+      ...read.ship,
+    ],
+  };
 }
 
 export function matchSlip(

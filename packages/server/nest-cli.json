@@ -18,6 +18,9 @@
       },
       {
         "include": "modules/PackingSlips/native/packing_scan_linux.py"
+      },
+      {
+        "include": "modules/PackingSlips/native/packing_scan_paddle.py"
       }
     ]
   },

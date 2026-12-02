@@ -384,3 +384,56 @@ describe('rechecking a finished batch', () => {
     expect(pending.evidence).toBe(oldEvidence);
   });
 });
+
+it('rechecks a pending page with PaddleOCR without writing or revisiting a confirmed file', async () => {
+  const { service, slip } = fixture();
+  const line = (text: string, x: number, y: number, confidence = 0.99) => ({
+    text, x, y, width: 0.14, height: 0.01, confidence,
+  });
+  const number = line('Invoice # 0001', 0.67, 0.21, 0.88);
+  const ship = [
+    line('Ship To', 0.33, 0.21),
+    line('Orchard Cafe', 0.34, 0.23),
+    line('12 Main Street', 0.34, 0.25),
+  ];
+  const lines = [
+    line('Packing Slip', 0.06, 0.17),
+    number,
+    ...ship.slice(0, 2),
+    { ...ship[2], text: '12 M<in Street', confidence: 0.04 },
+  ];
+  const pending = { id: 8, fileId: 2, pages: [1], status: 'review', version: 1 };
+  const evidence = { verified: true, invoiceId: invoice.id };
+  const attached = { ...slip, fileId: 3, pages: [1], confirmedBy: 'manual', evidence };
+  const files = [2, 3].map((id) => ({
+    id, status: 'ready', key: `original-${id}`, mime: 'application/pdf',
+    pageData: JSON.stringify([{ page: 1, lines }]),
+  }));
+  const scanPaddleHeader = jest.fn().mockResolvedValue({
+    number: [{ ...number, confidence: 0.99 }],
+    ship,
+  });
+  Object.assign(service, {
+    batch: async () => ({ id: 4 }),
+    isCurrent: async () => true,
+    native: { paddleEnabled: true, scanPaddleHeader },
+    db: () => (table: string) => ({
+      where: () => ({
+        orderBy: async () =>
+          table === 'packing_scan_files' ? files : [pending, attached],
+      }),
+    }),
+  });
+  const result = await service.getBatch(4, true);
+  expect(result.slips).toMatchObject([
+    {
+      status: 'review', version: 1,
+      evidence: { verified: true, invoiceId: invoice.id, paddleSuggestion: true },
+    },
+    { status: 'attached', version: 2, evidence },
+  ]);
+  expect(scanPaddleHeader).toHaveBeenCalledTimes(1);
+  expect(service['read']).toHaveBeenCalledWith('original-2');
+  expect(service['read']).toHaveBeenCalledTimes(1);
+  expect(attached.evidence).toBe(evidence);
+});

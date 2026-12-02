@@ -26,11 +26,13 @@ import { TenantModelProxy } from '../System/models/TenantBaseModel';
 import { AuthorizationGuard } from '../Roles/Authorization.guard';
 import { LocalPackingScan } from './LocalPackingScan';
 import { analyzePages, matchSlip } from './packingSlipMatching';
+import { addPaddleSuggestions } from './packingSlipPaddle';
 import {
   InvoiceCandidate,
   MatchResult,
   PackingSlipSelection,
   ScanPage,
+  SlipProposal,
 } from './packingSlip.types';
 import {
   assertMailSize,
@@ -42,6 +44,9 @@ import {
   MAX_SCAN_BYTES,
 } from './packingSlipValidation';
 import { requirePackingAccess } from './PackingSlips.guard';
+
+const PADDLE_PASS_TIMEOUT_MS = 20000;
+const PADDLE_REVIEW_PAGES = 2;
 
 const BATCH = 'packing_scan_batches',
   FILE = 'packing_scan_files',
@@ -148,6 +153,41 @@ export class PackingSlipsService {
     if (!row) throw new NotFoundException('Packing slip not found.');
     return unpack(row);
   }
+  private async paddleReview(
+    file: { key: string; mime: string },
+    pages: ScanPage[],
+    invoices: InvoiceCandidate[],
+    proposals: SlipProposal[],
+    pending: Set<number>,
+    budget: { remaining: number; until: number },
+    source?: Buffer,
+  ): Promise<SlipProposal[]> {
+    if (!this.native?.paddleEnabled || !budget.remaining) return proposals;
+    return addPaddleSuggestions(
+      pages,
+      invoices,
+      proposals,
+      pending,
+      async (page, regions) => {
+        if (!budget.remaining || budget.until - Date.now() < 500)
+          return undefined;
+        budget.remaining--;
+        source ??= await this.read(file.key);
+        const timeout = Math.min(
+          PADDLE_PASS_TIMEOUT_MS,
+          budget.until - Date.now(),
+        );
+        return this.native.scanPaddleHeader(
+          source,
+          file.mime,
+          page,
+          regions,
+          timeout,
+        );
+      },
+    );
+  }
+
   async getBatch(id: number, recheck = false) {
     await this.access();
     const batch = await this.batch(id);
@@ -171,6 +211,10 @@ export class PackingSlipsService {
         : undefined;
     const reviewMatches = new Map<number, ReturnType<typeof analyzePages>>();
     if (hasReview && auto?.length) {
+      const budget = {
+        remaining: PADDLE_REVIEW_PAGES,
+        until: Date.now() + 27000,
+      };
       const pendingFiles = new Set(
         slips
           .filter((slip) => slip.status === 'review')
@@ -182,7 +226,25 @@ export class PackingSlipsService {
           file.pageData &&
           pendingFiles.has(file.id)
         ) {
-          reviewMatches.set(file.id, analyzePages(unpack(file).pageData, auto));
+          const pages: ScanPage[] = unpack(file).pageData;
+          const primary = analyzePages(pages, auto);
+          const pendingPages = new Set<number>();
+          for (const row of slips) {
+            if (row.fileId !== file.id || row.status !== 'review') continue;
+            const group = unpack(row).pages;
+            if (group.length === 1) pendingPages.add(group[0]);
+          }
+          reviewMatches.set(
+            file.id,
+            await this.paddleReview(
+              file,
+              pages,
+              auto,
+              primary,
+              pendingPages,
+              budget,
+            ),
+          );
         }
       }
     }
@@ -469,7 +531,19 @@ export class PackingSlipsService {
           .update({ pageData: JSON.stringify(pages), pageCount: pages.length });
       });
       const candidates = (await this.loadInvoices()) || [];
-      const proposals = analyzePages(pages, candidates);
+      const primary = analyzePages(pages, candidates);
+      const proposals = await this.paddleReview(
+        file,
+        pages,
+        candidates,
+        primary,
+        new Set(pages.map((page) => page.page)),
+        {
+          remaining: PADDLE_REVIEW_PAGES,
+          until: Math.min(deadline, Date.now() + 27000),
+        },
+        source,
+      );
       validateGroups(
         proposals.map((p) => p.pages),
         pages.length,
@@ -513,6 +587,7 @@ export class PackingSlipsService {
           slip.version === 1 &&
           !slip.confirmedBy &&
           slip.evidence.verified &&
+          !slip.evidence.paddleSuggestion &&
           slip.evidence.invoiceId
         )
           try {

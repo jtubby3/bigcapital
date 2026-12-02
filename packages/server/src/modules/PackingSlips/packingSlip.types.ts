@@ -33,6 +33,7 @@ export interface MatchResult {
   invoiceId?: number;
   route: 'invoice-number' | 'reference' | 'contents' | 'review';
   verified: boolean;
+  paddleSuggestion?: true;
   reasons: string[];
   candidates: {
     invoiceId: number;
@@ -48,4 +49,17 @@ export interface SlipProposal {
 export interface PackingSlipSelection {
   id: number;
   version: number;
+}
+
+export interface PaddleRegion {
+  kind: 'number' | 'ship';
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface PaddleHeaderRead {
+  number: RecognizedLine[];
+  ship: RecognizedLine[];
 }

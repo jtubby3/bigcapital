@@ -35,7 +35,7 @@ jobs:
       - name: Shared financial/PDF tests
         run: node --test shared/bigcapital-utils/test/*.test.cjs shared/pdf-templates/test/*.test.cjs
       - name: Linux scanner tests and synthetic command smoke test
-        run: python3 -m unittest discover -s packages/server/src/modules/PackingSlips/native -p test_packing_scan_linux.py -v
+        run: python3 -m unittest discover -s packages/server/src/modules/PackingSlips/native -p 'test_packing_scan_*.py' -v
   images:
     needs: verify
     if: github.event_name != 'pull_request'
@@ -60,6 +60,7 @@ jobs:
         with:
           context: .
           file: packages/${{ matrix.package }}/Dockerfile
+          build-args: ${{ matrix.package == 'server' && startsWith(github.ref, 'refs/heads/codex/jersey-staging-') && 'SERVER_RUNTIME=paddle' || '' }}
           platforms: linux/amd64
           push: true
           tags: ghcr.io/${{ github.repository }}/${{ matrix.package }}:sha-${{ github.sha }}

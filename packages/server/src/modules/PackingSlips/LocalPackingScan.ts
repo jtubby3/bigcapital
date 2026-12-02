@@ -17,7 +17,8 @@ import { constants } from 'fs';
 import { tmpdir, release } from 'os';
 import { join, resolve } from 'path';
 import { promisify } from 'util';
-import { ScanPage } from './packingSlip.types';
+import { isStagingEnvironment } from '@/common/config/deployment-environment';
+import { PaddleHeaderRead, PaddleRegion, ScanPage } from './packingSlip.types';
 
 const MAX_BYTES = 25 * 1024 * 1024;
 const CALL_MS = 180000;
@@ -125,6 +126,61 @@ export async function compilePackingScanSwift(source: Buffer): Promise<string> {
 @Injectable()
 export class LocalPackingScan {
   private compiling?: Promise<string>;
+  private paddleBusy = false;
+
+  get paddleEnabled() {
+    return (
+      process.platform === 'linux' &&
+      isStagingEnvironment() &&
+      process.env.PACKING_PADDLE_OCR === 'true'
+    );
+  }
+
+  async scanPaddleHeader(
+    input: Buffer,
+    mime: string,
+    page: number,
+    regions: PaddleRegion[],
+    timeout: number,
+  ): Promise<PaddleHeaderRead | undefined> {
+    if (
+      !this.paddleEnabled ||
+      this.paddleBusy ||
+      !Number.isFinite(timeout) ||
+      timeout < 500
+    )
+      return;
+    this.validatePages([page]);
+    this.paddleBusy = true;
+    try {
+      const script = join(__dirname, 'native/packing_scan_paddle.py');
+      return await this.withInput(input, mime, async (_binary, file) => {
+        const { stdout } = await exec(
+          '/opt/packing-paddle/venv/bin/python',
+          [
+            '-B',
+            script,
+            'scan',
+            file,
+            mime,
+            String(page),
+            JSON.stringify(regions),
+          ],
+          { timeout, maxBuffer: 256 * 1024, encoding: 'utf8' },
+        );
+        const data = JSON.parse(stdout);
+        if (data.page !== page) return undefined;
+        const checked = (lines: unknown) =>
+          readScanPage(JSON.stringify({ page, lines }), page).lines;
+        return { number: checked(data.number), ship: checked(data.ship) };
+      });
+    } catch {
+      // An unavailable or out-of-budget second pass leaves the original review.
+      return undefined;
+    } finally {
+      this.paddleBusy = false;
+    }
+  }
 
   async health(): Promise<{ available: boolean; message: string }> {
     try {
