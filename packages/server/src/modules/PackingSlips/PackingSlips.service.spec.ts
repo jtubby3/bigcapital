@@ -362,6 +362,25 @@ describe('rechecking a finished batch', () => {
       version: 2,
       evidence: oldEvidence,
     });
+    pageData.push({
+      page: 2,
+      lines: [
+        { ...pageData[0].lines[0], text: 'Packing Slip Continued' },
+        pageData[0].lines[1],
+      ],
+    });
+    const withContinuation = await service.getBatch(4, true);
+    expect(withContinuation.slips[0]).toMatchObject({
+      status: 'review',
+      evidence: {
+        verified: false,
+        reasons: [expect.stringContaining('different page grouping')],
+      },
+    });
+    expect(withContinuation.slips[1]).toMatchObject({
+      status: 'attached',
+      version: 2,
+    });
     expect(pending.evidence).toBe(oldEvidence);
   });
 });

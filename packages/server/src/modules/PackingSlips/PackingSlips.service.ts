@@ -169,11 +169,20 @@ export class PackingSlipsService {
       )
         ? await this.loadInvoices()
         : undefined;
-    const reviewPages = new Map<number, ScanPage[]>();
+    const reviewMatches = new Map<number, ReturnType<typeof analyzePages>>();
     if (hasReview && auto?.length) {
+      const pendingFiles = new Set(
+        slips
+          .filter((slip) => slip.status === 'review')
+          .map((slip) => slip.fileId),
+      );
       for (const file of files) {
-        if (file.status === 'ready' && file.pageData) {
-          reviewPages.set(file.id, unpack(file).pageData);
+        if (
+          file.status === 'ready' &&
+          file.pageData &&
+          pendingFiles.has(file.id)
+        ) {
+          reviewMatches.set(file.id, analyzePages(unpack(file).pageData, auto));
         }
       }
     }
@@ -194,14 +203,26 @@ export class PackingSlipsService {
           const stale =
             slip.status === 'attached' &&
             !(await this.isCurrent(slip, invoice, undefined, auto));
-          const pages =
-            slip.status === 'review' && reviewPages.get(slip.fileId);
-          const evidence = pages
-            ? matchSlip(
-                pages.filter((page) => slip.pages.includes(page.page)),
-                auto,
-              )
-            : slip.evidence;
+          const proposals =
+            slip.status === 'review' && reviewMatches.get(slip.fileId);
+          const group =
+            proposals &&
+            proposals.find(
+              (proposal) => proposal.pages.join(',') === slip.pages.join(','),
+            );
+          const evidence = group
+            ? group.result
+            : proposals
+              ? {
+                  ...slip.evidence,
+                  verified: false,
+                  invoiceId: undefined,
+                  route: 'review',
+                  reasons: [
+                    'The full scan suggests a different page grouping. Review the original pages before confirming.',
+                  ],
+                }
+              : slip.evidence;
           return {
             id: slip.id,
             fileId: slip.fileId,

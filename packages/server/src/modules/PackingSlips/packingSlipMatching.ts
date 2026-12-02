@@ -7,6 +7,9 @@ import {
 } from './packingSlip.types';
 
 const CONFIDENCE = 0.9;
+const NEAR_CONFIDENCE = 0.88;
+const REPEATED_TEXT_CONFIDENCE = 0.85;
+const REPEATED_LABEL_CONFIDENCE = 0.75;
 const numberKey = (value: string) =>
   (value || '').trim().replace(/\s+/g, ' ').toUpperCase();
 const words = (value: string) =>
@@ -93,6 +96,8 @@ interface Row {
   lines: RecognizedLine[];
 }
 interface Field {
+  label: RecognizedLine;
+  valueConfidences: number[];
   text: string;
   confidence: number;
   partConfidences: number[];
@@ -100,6 +105,12 @@ interface Field {
   parts: string[];
 }
 interface Evidence {
+  headers: {
+    page: number;
+    titleConfidence: number;
+    conflictingTitle: boolean;
+    lines: RecognizedLine[];
+  }[];
   rows: Row[];
   numbers: Field[];
   customers: Field[];
@@ -166,11 +177,13 @@ function fields(
       const inline = line.text.replace(label, '').trim();
       let confidence = line.confidence;
       const partConfidences = inline ? [confidence] : [];
+      const valueConfidences = [...partConfidences];
       const parts = inline ? [inline] : [];
       let lastY = line.y;
       const add = (value: RecognizedLine) => {
         confidence = Math.min(confidence, value.confidence);
         partConfidences.push(Math.min(line.confidence, value.confidence));
+        valueConfidences.push(value.confidence);
         parts.push(value.text);
         consumed.add(value);
         lastY = value.y;
@@ -217,6 +230,8 @@ function fields(
         }
       }
       result.push({
+        label: line,
+        valueConfidences,
         text: parts.join(' '),
         confidence: parts.length ? confidence : 0,
         partConfidences,
@@ -230,6 +245,7 @@ function fields(
 
 function extract(pages: ScanPage[]): Evidence {
   const evidence: Evidence = {
+    headers: [],
     rows: [],
     numbers: [],
     customers: [],
@@ -258,6 +274,18 @@ function extract(pages: ScanPage[]): Evidence {
           !title ||
           Math.abs(line.y - title.y) <= 0.03),
     );
+    const titleConfidence = Math.max(
+      0,
+      ...lines
+        .filter((line) => line.y < 0.4 && packingTitle.test(line.text))
+        .map((line) => line.confidence),
+    );
+    evidence.headers.push({
+      page: page.page,
+      titleConfidence,
+      conflictingTitle: other,
+      lines,
+    });
     const packing = Boolean(title);
     if (!packing || other) {
       evidence.documentOk = false;
@@ -361,12 +389,20 @@ function destination(parts: string[], name: string): string {
     : value;
 }
 
+const invoiceDayKey = (invoice: InvoiceCandidate) =>
+  JSON.stringify([invoice.customerId, dateKey(invoice.invoiceDate)]);
+
 function candidateIndex(invoices: InvoiceCandidate[]) {
   const names = new Map<string, Set<number>>();
   const addresses = new Map<string, Set<number>>();
   const references = new Map<string, number>();
   const tracking = new Map<string, number>();
+  const invoiceDays = new Map<string, number>();
   for (const invoice of invoices) {
+    if (invoice.eligible) {
+      const day = invoiceDayKey(invoice);
+      invoiceDays.set(day, (invoiceDays.get(day) || 0) + 1);
+    }
     for (const [map, key] of [
       [names, words(invoice.customerName)],
       [
@@ -388,7 +424,110 @@ function candidateIndex(invoices: InvoiceCandidate[]) {
       map.set(key, (map.get(key) || 0) + 1);
     }
   }
-  return { names, addresses, references, tracking };
+  return { names, addresses, references, tracking, invoiceDays };
+}
+
+// Two independent columns can resolve a wrapped account name and borderline
+// header OCR. The stored customer and full address must match both columns.
+function repeatedRecipients(
+  e: Evidence,
+  invoice: InvoiceCandidate,
+  name: string,
+  address: string,
+  index: ReturnType<typeof candidateIndex>,
+) {
+  if (
+    e.headers.length !== 1 ||
+    e.numbers.length !== 1 ||
+    !distinctiveName(name) ||
+    !distinctiveAddress(address) ||
+    index.names.get(name)?.size !== 1 ||
+    index.addresses.get(address)?.size !== 1
+  )
+    return;
+  const header = e.headers[0];
+  const number = e.numbers[0];
+  if (
+    header.conflictingTitle ||
+    header.titleConfidence < NEAR_CONFIDENCE ||
+    numberKey(number.text) !== numberKey(invoice.invoiceNo) ||
+    number.confidence < NEAR_CONFIDENCE
+  )
+    return;
+
+  if (number.confidence < CONFIDENCE) {
+    const day = dateKey(invoice.invoiceDate);
+    if (
+      header.titleConfidence < CONFIDENCE ||
+      !day ||
+      index.invoiceDays.get(invoiceDayKey(invoice)) !== 1
+    )
+      return;
+    const invalidExplicitDate = header.lines.some(
+      (line) =>
+        /^invoice\s+date\b/i.test(line.text) &&
+        (line.confidence < NEAR_CONFIDENCE ||
+          dateKey(line.text.replace(/^invoice\s+date\b\s*:?\s*/i, '')) !== day),
+    );
+    if (invalidExplicitDate) return;
+    // Plain DATE here is the invoice date, never a substitute shipping date.
+    const dates = header.lines.filter(
+      (line) =>
+        /^date\s*:?\s+\d/i.test(line.text) &&
+        line.y > number.label.y &&
+        line.y - number.label.y <= 0.05 &&
+        Math.abs(line.x - number.label.x) <= 0.075,
+    );
+    if (
+      dates.length !== 1 ||
+      dates[0].confidence < NEAR_CONFIDENCE ||
+      dateKey(dates[0].text.replace(/^date\s*:?\s*/i, '')) !== day
+    )
+      return;
+  }
+
+  const [bill] = e.billing;
+  const [ship] = e.addresses;
+  if (
+    !bill ||
+    !ship ||
+    e.billing.length !== 1 ||
+    e.addresses.length !== 1 ||
+    ship.label.x - bill.label.x < 0.1 ||
+    Math.abs(ship.label.y - bill.label.y) > 0.04
+  )
+    return;
+  const contact = (field: Field) => {
+    if (
+      field.label.confidence < REPEATED_LABEL_CONFIDENCE ||
+      field.valueConfidences.some(
+        (confidence) => confidence < REPEATED_TEXT_CONFIDENCE,
+      )
+    )
+      return;
+    const parts = field.parts.map(words).filter(Boolean);
+    const addressStart = parts.findIndex(
+      (_, i) => i > 0 && parts.slice(i).join(' ') === address,
+    );
+    if (addressStart === -1) return;
+    const accountParts = parts.slice(0, addressStart);
+    if (accountParts.join(' ') === name) return '';
+    const [nameLine, ...rest] = accountParts;
+    if (
+      nameLine &&
+      distinctContact(nameLine) &&
+      !index.names.has(nameLine) &&
+      rest.join(' ') === name
+    )
+      return nameLine;
+  };
+  const billContact = contact(bill);
+  if (billContact !== undefined && billContact === contact(ship))
+    return { bill, ship };
+}
+
+function distinctContact(name: string): boolean {
+  return attentionLine.test(name) || /^[\p{L}]+(?: [\p{L}]+){1,3}$/u.test(name);
 }
 
 interface Assessment {
@@ -400,6 +539,7 @@ interface Assessment {
   conflict: boolean;
   lines: boolean;
   complete: boolean;
+  repeatedHeader: boolean;
   uniqueReference: boolean;
   hasReference: boolean;
   date: boolean;
@@ -419,6 +559,7 @@ function assess(
   const exactNumber = highValues(e.numbers, numberKey).includes(
     numberKey(invoice.invoiceNo),
   );
+  const repeated = repeatedRecipients(e, invoice, name, address, index);
   const corroborated = new Set(
     exactNumber &&
     distinctiveAddress(address) &&
@@ -435,13 +576,20 @@ function assess(
         )
       : [],
   );
+  if (repeated) corroborated.add(repeated.ship);
   const addresses = e.addresses
     .filter(
       (field) => field.confidence >= CONFIDENCE || corroborated.has(field),
     )
-    .map((field) => destination(field.parts, name));
-  const billedNames = e.billing.map(recipient).filter(Boolean);
-  const shippedNames = e.addresses.map(recipient).filter(Boolean);
+    .map((field) =>
+      field === repeated?.ship ? address : destination(field.parts, name),
+    );
+  const billedNames = e.billing
+    .map((field) => (field === repeated?.bill ? name : recipient(field)))
+    .filter(Boolean);
+  const shippedNames = e.addresses
+    .map((field) => (field === repeated?.ship ? name : recipient(field)))
+    .filter(Boolean);
   const namePresent =
     corroborated.size > 0 ||
     explicitCustomers.includes(name) ||
@@ -552,6 +700,7 @@ function assess(
     conflict,
     lines: itemCheck.lines,
     complete: itemCheck.complete,
+    repeatedHeader: !!repeated,
     uniqueReference,
     hasReference,
     date,
@@ -747,13 +896,22 @@ function match(
     verified: true,
     invoiceId: a.invoice.id,
     route,
-    reasons: [...reasons, `Verified using ${route}.`, ...a.reasons],
+    reasons: [
+      ...reasons.filter(
+        (reason) =>
+          !a.repeatedHeader ||
+          !reason.includes('classification missing or uncertain'),
+      ),
+      `Verified using ${route}.`,
+      ...(a.repeatedHeader
+        ? [
+            'Printed billing and delivery blocks agree with the customer and delivery address.',
+          ]
+        : []),
+      ...a.reasons,
+    ],
     candidates,
   });
-  if (!evidence.documentOk)
-    return review(
-      'Every assigned page must be confidently classified as a packing slip.',
-    );
   if (!completeBoundary(pages))
     return review(
       'Page sequence is incomplete or ambiguous. Verify all continuation pages.',
@@ -782,13 +940,17 @@ function match(
   const exact = assessed.filter((a) =>
     allNumbers.includes(numberKey(a.invoice.invoiceNo)),
   );
+  if (!evidence.documentOk && !(exact.length === 1 && exact[0].repeatedHeader))
+    return review(
+      'Every assigned page must be confidently classified as a packing slip.',
+    );
   if (exact.length) {
     if (exact.length !== 1)
       return review(
         'Printed invoice number resolves to multiple existing invoices.',
       );
     const a = exact[0];
-    if (confidentNumbers.length !== 1)
+    if (confidentNumbers.length !== 1 && !a.repeatedHeader)
       return review(
         'Printed invoice number is low confidence; explicit review is required.',
       );
@@ -906,8 +1068,17 @@ export function analyzePages(
     .sort((a, b) => a.page - b.page)
     .map((page) => {
       const evidence = extract([page]);
+      const [header] = evidence.headers;
+      const nearIdentity =
+        !header.conflictingTitle &&
+        header.titleConfidence >= NEAR_CONFIDENCE &&
+        evidence.numbers.length === 1 &&
+        evidence.numbers[0].confidence >= NEAR_CONFIDENCE
+          ? numberKey(evidence.numbers[0].text)
+          : '';
       return {
         page,
+        nearIdentity,
         ...pageBoundary(page),
         identity: evidence.documentOk ? numberIdentity(evidence.numbers) : '',
       };
@@ -916,8 +1087,9 @@ export function analyzePages(
   const additions = new Map<Entry, Entry[]>();
   const candidateHeads = new Set<Entry>();
   for (const tail of entries) {
+    const tailNumber = tail.identity || tail.nearIdentity;
     if (
-      !tail.identity ||
+      !tailNumber ||
       tail.uncertain ||
       !(tail.marker ? tail.marker.index > 1 : tail.continued)
     )
@@ -926,13 +1098,19 @@ export function analyzePages(
       (head) =>
         !head.uncertain &&
         !head.continued &&
-        head.identity === tail.identity &&
+        (head.identity || head.nearIdentity) === tailNumber &&
         (tail.marker
           ? head.marker?.index === 1 && head.marker.total === tail.marker.total
           : !head.marker),
     );
     heads.forEach((head) => candidateHeads.add(head));
-    if (heads.length === 1)
+    // Borderline numbers identify possible companions for review, but only
+    // the original high-confidence route may group and attach the pages.
+    if (
+      heads.length === 1 &&
+      tail.identity &&
+      heads[0].identity === tail.identity
+    )
       additions.set(heads[0], [...(additions.get(heads[0]) || []), tail]);
   }
   const groups = new Map<Entry, SlipProposal>();

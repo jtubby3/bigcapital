@@ -913,3 +913,133 @@ describe('printed packing-slip recipient blocks', () => {
     expect(matchSlip([p], [target]).verified).toBe(false);
   });
 });
+
+describe('corroboration from side-by-side printed addresses', () => {
+  const target = invoice({
+    invoiceNo: '3282',
+    customerName: 'Orchard Market East',
+    shippingAddress: '18 Apple Road\nAlbany\nNY\n12201\nUSA',
+    invoiceDate: '2026-10-28',
+  });
+  const mirrored = (title = 0.92, number = 0.91): ScanPage => ({
+    page: 1,
+    lines: [
+      ['Packing Slip', 0.1, 0.17, title],
+      ['BILL TO', 0.1, 0.22, 0.78],
+      ['SHIP TO', 0.37, 0.22, 0.86],
+      ['INVOICE # 3282', 0.68, 0.22, number],
+      ['DATE 10/28/2026', 0.72, 0.239, 0.92],
+      ...[0.1, 0.37].flatMap((x) => [
+        ['Alex Smith', x, 0.24, 0.94],
+        ['Orchard Market -', x, 0.26, 0.93],
+        ['East', x, 0.277, 0.92],
+        ['18 Apple Road', x, 0.296, 0.92],
+        ['Albany NY 12201 USA', x, 0.316, 0.91],
+      ]),
+    ].map(([text, x, y, confidence]) => ({
+      text: String(text),
+      x: Number(x),
+      y: Number(y),
+      confidence: Number(confidence),
+      width: 0.15,
+      height: 0.012,
+    })),
+  });
+
+  test('recognizes a repeated account that wraps across lines after a contact', () => {
+    expect(matchSlip([mirrored()], [target]).route).toBe('invoice-number');
+  });
+
+  test('uses a unique printed date to corroborate a borderline invoice number', () => {
+    const page = mirrored(0.91, 0.899);
+    expect(matchSlip([page], [target]).route).toBe('invoice-number');
+    review([page], [target, { ...target, id: 20, invoiceNo: '3291' }]);
+    review([page], [{ ...target, invoiceDate: '2026-10-29' }]);
+  });
+
+  test('corroborates a borderline packing slip title only with a strong number', () => {
+    expect(matchSlip([mirrored(0.897)], [target]).route).toBe('invoice-number');
+    review([mirrored(0.897, 0.899)], [target]);
+    const page = mirrored(0.897);
+    page.lines.push({
+      ...page.lines[0],
+      y: 0.195,
+      text: 'Tax Invoice',
+      confidence: 0.99,
+    });
+    review([page], [target]);
+  });
+
+  test('keeps conflicting or unreadable recipient details in review', () => {
+    const page = mirrored();
+    const city = page.lines.find(
+      (line) => line.x === 0.37 && line.text.includes('12201'),
+    );
+    city.text = 'Albany NY 12201 U<.A';
+    city.confidence = 0.036;
+    review([page], [target]);
+    city.text = 'Albany NY 12202 USA';
+    city.confidence = 0.92;
+    review([page], [target]);
+    city.text = 'Albany NY 12201 USA';
+    const conflicting = {
+      ...page.lines[2],
+      text: 'Customer: Ocean Bakery',
+      y: 0.35,
+      confidence: 0.96,
+    };
+    page.lines.push(conflicting);
+    review([page], [target]);
+  });
+  test('does not attach a borderline first page by itself when a continuation is present', () => {
+    const head = mirrored(0.897);
+    const tail = page(['Packing Slip Continued', 'Invoice # 3282'], 2);
+    const proposals = analyzePages([head, tail], [target]);
+    expect(proposals.map((p) => p.pages)).toEqual([[1], [2]]);
+    expect(proposals.every((p) => !p.result.verified)).toBe(true);
+  });
+  test('lets a conflicting explicit invoice date veto the borderline number', () => {
+    const scan = mirrored(0.91, 0.899);
+    scan.lines.push({
+      ...scan.lines[0],
+      x: 0.62,
+      y: 0.31,
+      text: 'INVOICE DATE 10/27/2026',
+      confidence: 0.99,
+    });
+    review([scan], [target]);
+  });
+
+  test('cannot move words from the street line into the customer name', () => {
+    const scan = mirrored(0.91, 0.899);
+    scan.lines = scan.lines.filter(
+      (line) => line.text !== 'East' && line.text !== 'Alex Smith',
+    );
+    scan.lines.find((line) => line.text === 'Orchard Market -').text =
+      'Orchard Market';
+    scan.lines
+      .filter((line) => line.text === 'Orchard Market -')
+      .forEach((line) => (line.text = 'Orchard Market'));
+    scan.lines
+      .filter((line) => line.text === '18 Apple Road')
+      .forEach((line) => (line.text = 'Highway 7 East Road'));
+    review(
+      [scan],
+      [
+        {
+          ...target,
+          customerName: 'Orchard Market Highway',
+          shippingAddress: '7 East Road Albany NY 12201 USA',
+        },
+        {
+          ...target,
+          id: 2,
+          customerId: 11,
+          invoiceNo: '3283',
+          customerName: 'Orchard Market',
+          shippingAddress: 'Highway 7 East Road Albany NY 12201 USA',
+        },
+      ],
+    );
+  });
+});
