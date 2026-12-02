@@ -10,6 +10,7 @@ import type { PackingSlipSelection } from '@/hooks/query/invoices';
 
 export interface MatchEvidence {
   verified: boolean;
+  paddleSuggestion?: true;
   invoiceId?: number;
   manualConfirmation?: boolean;
   route: string;
