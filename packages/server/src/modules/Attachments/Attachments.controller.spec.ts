@@ -57,3 +57,31 @@ describe('AttachmentsController authorization', () => {
     }
   });
 });
+
+describe('AttachmentsController.getAttachment', () => {
+  it('sends stored PDF bytes and response headers', async () => {
+    const pdf = Buffer.from('%PDF-1.7');
+    const application = {
+      get: jest.fn().mockResolvedValue({
+        Body: { transformToByteArray: async () => new Uint8Array(pdf) },
+        ContentType: 'application/pdf',
+      }),
+    };
+    const controller = new AttachmentsController(
+      application as any,
+      undefined,
+      undefined,
+    );
+    const response = { set: jest.fn(), send: jest.fn() };
+
+    await controller.getAttachment(response as any, 'document-key');
+
+    expect(application.get).toHaveBeenCalledWith('document-key');
+    expect(response.set).toHaveBeenCalledWith(
+      'Content-Disposition',
+      'filename="document-key.pdf"',
+    );
+    expect(response.set).toHaveBeenCalledWith('Content-Type', 'application/pdf');
+    expect(response.send).toHaveBeenCalledWith(pdf);
+  });
+});
