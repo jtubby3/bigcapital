@@ -52,7 +52,7 @@ export interface PackingSlipSelection {
 }
 
 export interface PaddleRegion {
-  kind: 'number' | 'ship';
+  kind: 'number' | 'ship' | 'table';
   x: number;
   y: number;
   width: number;
@@ -62,4 +62,5 @@ export interface PaddleRegion {
 export interface PaddleHeaderRead {
   number: RecognizedLine[];
   ship: RecognizedLine[];
+  table?: RecognizedLine[];
 }

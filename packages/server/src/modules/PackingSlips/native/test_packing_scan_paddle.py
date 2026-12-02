@@ -22,6 +22,8 @@ class PaddleScanTests(unittest.TestCase):
 
     def test_regions_reject_unknown_duplicate_nonfinite_and_outside_areas(self):
         self.assertEqual(self.scan.parse_regions(json.dumps([NUMBER, SHIP])), [NUMBER, SHIP])
+        table = dict(SHIP, kind='table')
+        self.assertEqual(self.scan.parse_regions(json.dumps([NUMBER, table])), [NUMBER, table])
         for invalid in [[], [NUMBER, NUMBER], [dict(NUMBER, kind='other')],
                         [dict(NUMBER, extra=True)], [dict(NUMBER, width=True)],
                         [dict(NUMBER, x=1)], [dict(NUMBER, height=0)],

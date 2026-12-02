@@ -34,7 +34,7 @@ def parse_regions(value):
         if not isinstance(region, dict) or set(region) != {'kind', *fields}:
             fail(message)
         kind = region['kind']
-        if kind not in ('number', 'ship') or kind in seen:
+        if kind not in ('number', 'ship', 'table') or kind in seen:
             fail(message)
         x, y, width, height = (region[key] for key in fields)
         if (any(type(n) not in (int, float) or not 0 <= n <= 1 for n in (x, y, width, height))

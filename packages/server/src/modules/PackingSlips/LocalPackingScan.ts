@@ -172,7 +172,11 @@ export class LocalPackingScan {
         if (data.page !== page) return undefined;
         const checked = (lines: unknown) =>
           readScanPage(JSON.stringify({ page, lines }), page).lines;
-        return { number: checked(data.number), ship: checked(data.ship) };
+        return {
+          number: checked(data.number),
+          ship: checked(data.ship),
+          table: data.table === undefined ? undefined : checked(data.table),
+        };
       });
     } catch {
       // An unavailable or out-of-budget second pass leaves the original review.

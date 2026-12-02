@@ -26,10 +26,14 @@ import { TenantModelProxy } from '../System/models/TenantBaseModel';
 import { AuthorizationGuard } from '../Roles/Authorization.guard';
 import { LocalPackingScan } from './LocalPackingScan';
 import { analyzePages, matchSlip } from './packingSlipMatching';
-import { addPaddleSuggestions } from './packingSlipPaddle';
+import {
+  addPaddleSuggestions,
+  verifyScanOnlyMatches,
+} from './packingSlipPaddle';
 import {
   InvoiceCandidate,
   MatchResult,
+  PaddleRegion,
   PackingSlipSelection,
   ScanPage,
   SlipProposal,
@@ -178,31 +182,29 @@ export class PackingSlipsService {
     pending: Set<number>,
     budget: { remaining: number; until: number },
     source?: Buffer,
+    scanOnly = false,
   ): Promise<SlipProposal[]> {
     if (!this.native?.paddleEnabled || !budget.remaining) return proposals;
-    return addPaddleSuggestions(
-      pages,
-      invoices,
-      proposals,
-      pending,
-      async (page, regions) => {
-        if (!budget.remaining || budget.until - Date.now() < 500)
-          return undefined;
-        budget.remaining--;
-        source ??= await this.read(file.key);
-        const timeout = Math.min(
-          PADDLE_PASS_TIMEOUT_MS,
-          budget.until - Date.now(),
-        );
-        return this.native.scanPaddleHeader(
-          source,
-          file.mime,
-          page,
-          regions,
-          timeout,
-        );
-      },
-    );
+    const read = async (page: number, regions: PaddleRegion[]) => {
+      if (!budget.remaining || budget.until - Date.now() < 500)
+        return undefined;
+      budget.remaining--;
+      source ??= await this.read(file.key);
+      const timeout = Math.min(
+        PADDLE_PASS_TIMEOUT_MS,
+        budget.until - Date.now(),
+      );
+      return this.native.scanPaddleHeader(
+        source,
+        file.mime,
+        page,
+        regions,
+        timeout,
+      );
+    };
+    return scanOnly
+      ? verifyScanOnlyMatches(pages, invoices, proposals, read)
+      : addPaddleSuggestions(pages, invoices, proposals, pending, read);
   }
 
   async getBatch(id: number, recheck = false) {
@@ -583,7 +585,11 @@ export class PackingSlipsService {
           .update({ pageData: JSON.stringify(pages), pageCount: pages.length });
       });
       const candidates = (await this.loadInvoices()) || [];
-      const primary = analyzePages(pages, candidates);
+      const primary = analyzePages(
+        pages,
+        candidates,
+        batch.scanOnly ? new Map() : undefined,
+      );
       const proposals = await this.paddleReview(
         file,
         pages,
@@ -591,10 +597,13 @@ export class PackingSlipsService {
         primary,
         new Set(pages.map((page) => page.page)),
         {
-          remaining: PADDLE_REVIEW_PAGES,
-          until: Math.min(deadline, Date.now() + 27000),
+          remaining: batch.scanOnly ? pages.length : PADDLE_REVIEW_PAGES,
+          until: batch.scanOnly
+            ? deadline
+            : Math.min(deadline, Date.now() + 27000),
         },
         source,
+        !!batch.scanOnly,
       );
       validateGroups(
         proposals.map((p) => p.pages),

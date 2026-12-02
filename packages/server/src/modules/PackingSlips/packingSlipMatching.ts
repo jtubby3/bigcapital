@@ -539,6 +539,8 @@ interface Assessment {
   customer: boolean;
   address: boolean;
   conflict: boolean;
+  blockingConflict: boolean;
+  itemSupport: boolean;
   lines: boolean;
   complete: boolean;
   repeatedHeader: boolean;
@@ -623,7 +625,11 @@ function assess(
     ...e.tracking,
     ...e.dates,
   ].some((field) => field.confidence < CONFIDENCE && !corroborated.has(field));
-  let conflict = customerConflict || addressConflict || uncertain;
+  let blockingConflict =
+    explicitCustomers.some((value) => value !== name) ||
+    [...e.references, ...e.tracking, ...e.dates].some(
+      (field) => field.confidence < CONFIDENCE,
+    );
   if (uncertain)
     reasons.push(
       'An explicit customer, delivery or secondary reference field is unreadable or uncertain.',
@@ -646,7 +652,7 @@ function assess(
     !!dateValues[0] &&
     dateValues[0] === dateKey(invoice.shippingDate);
   if (dateValues.length && !date) {
-    conflict = true;
+    blockingConflict = true;
     reasons.push('Explicit delivery date conflicts or is unreadable.');
   } else
     reasons.push(
@@ -663,7 +669,7 @@ function assess(
     const values = highValues(source, numberKey);
     for (const value of values) {
       if (value !== numberKey(invoice[key])) {
-        conflict = true;
+        blockingConflict = true;
         reasons.push(`${key} conflicts: ${value}.`);
       } else if (!distinctiveReference(value))
         reasons.push(`${key} is not distinctive: ${value}.`);
@@ -678,7 +684,7 @@ function assess(
   const hasReference = e.references.length + e.tracking.length > 0;
   if (!hasReference) reasons.push('Secondary reference missing.');
   const itemCheck = checkItems(e.rows, invoice);
-  conflict ||= itemCheck.conflict;
+  blockingConflict ||= itemCheck.conflict;
   reasons.push(...itemCheck.reasons);
   if (!invoice.eligible)
     reasons.push('Invoice is not eligible (draft, deleted or unavailable).');
@@ -699,7 +705,10 @@ function assess(
         : 0),
     customer,
     address: addressMatch,
-    conflict,
+    conflict:
+      customerConflict || addressConflict || uncertain || blockingConflict,
+    blockingConflict: blockingConflict || itemCheck.excessPrintedQuantity,
+    itemSupport: itemCheck.consistentPrintedItem,
     lines: itemCheck.lines,
     complete: itemCheck.complete,
     repeatedHeader: !!repeated,
@@ -851,11 +860,20 @@ function checkItems(rows: Row[], invoice: InvoiceCandidate) {
   const quantityMatches = [...printedQuantities].filter(
     ([index, quantity]) => quantity === invoice.entries[index].quantity,
   ).length;
+  const shipped = new Map(totals);
+  for (const [index, quantity] of printedQuantities)
+    shipped.set(index, (shipped.get(index) || 0) + quantity);
   return {
     lines,
     complete,
     conflict,
     quantityMatches,
+    consistentPrintedItem: [...shipped].some(
+      ([index, quantity]) => quantity <= invoice.entries[index].quantity,
+    ),
+    excessPrintedQuantity: [...shipped].some(
+      ([index, quantity]) => quantity > invoice.entries[index].quantity,
+    ),
     reasons: [
       lines
         ? `Item identities, explicit units and shipped quantities matched (${totals.size} distinct items${complete ? ', complete delivery' : ''}).`
@@ -873,6 +891,7 @@ function match(
   pages: ScanPage[],
   invoices: InvoiceCandidate[],
   index: ReturnType<typeof candidateIndex>,
+  independentlyRead?: ReadonlyMap<number, number>,
 ): MatchResult {
   const evidence = extract(pages);
   const assessed = invoices
@@ -894,7 +913,11 @@ function match(
     reasons: [...reasons, reason],
     candidates,
   });
-  const accept = (a: Assessment, route: MatchResult['route']): MatchResult => ({
+  const accept = (
+    a: Assessment,
+    route: MatchResult['route'],
+    corroboration: string[] = [],
+  ): MatchResult => ({
     verified: true,
     invoiceId: a.invoice.id,
     route,
@@ -905,6 +928,7 @@ function match(
           !reason.includes('classification missing or uncertain'),
       ),
       `Verified using ${route}.`,
+      ...corroboration,
       ...(a.repeatedHeader
         ? [
             'Printed billing and delivery blocks agree with the customer and delivery address.',
@@ -952,11 +976,41 @@ function match(
         'Printed invoice number resolves to multiple existing invoices.',
       );
     const a = exact[0];
+    const invoiceDate =
+      independentlyRead && pages.length === 1
+        ? printedDateEvidence(evidence, a.invoice)
+        : undefined;
+    if (invoiceDate?.conflict)
+      return review(
+        'The printed invoice date conflicts with the saved invoice.',
+      );
     if (confidentNumbers.length !== 1 && !a.repeatedHeader)
       return review(
         'Printed invoice number is low confidence; explicit review is required.',
       );
-    if (!a.invoice.eligible || a.conflict || !(a.customer || a.address))
+    if (
+      independentlyRead?.get(pages[0].page) === a.invoice.id &&
+      pages.length === 1 &&
+      a.invoice.eligible &&
+      !a.blockingConflict &&
+      (invoiceDate?.matched || a.itemSupport)
+    ) {
+      return accept(a, 'invoice-number', [
+        'Both local OCR readers agreed on the exact invoice number.',
+        invoiceDate?.matched
+          ? 'The printed invoice date matched.'
+          : 'A shipped item and quantity agreed with the invoice.',
+        ...(a.conflict || !(a.customer && a.address)
+          ? ['Bill To or Ship To details differ or could not be verified.']
+          : []),
+      ]);
+    }
+    if (
+      !a.invoice.eligible ||
+      a.conflict ||
+      (independentlyRead && a.blockingConflict) ||
+      !(a.customer || a.address)
+    )
       return review(
         'Printed number resolves to an invoice but corroboration is missing/conflicting or the invoice is ineligible; fallback is blocked.',
       );
@@ -1006,6 +1060,33 @@ interface PaddlePlan {
 
 const printedInvoiceDate = /^(?:invoice\s+date|date)\b\s*:?\s*/i;
 
+function invoiceDateLines(evidence: Evidence, n: RecognizedLine) {
+  return evidence.headers[0].lines.filter(
+    (line) =>
+      /^invoice\s+date\b/i.test(line.text) ||
+      (printedInvoiceDate.test(line.text) &&
+        line.y > n.y &&
+        line.y - n.y < 0.055 &&
+        Math.abs(line.x - n.x) < 0.075),
+  );
+}
+
+function printedDateEvidence(evidence: Evidence, invoice: InvoiceCandidate) {
+  const [number] = evidence.numbers;
+  const saved = dateKey(invoice.invoiceDate);
+  if (!number || !saved) return { matched: false, conflict: false };
+  const observed = unique(
+    invoiceDateLines(evidence, number.label)
+      .filter((line) => line.confidence >= NEAR_CONFIDENCE)
+      .map((line) => dateKey(line.text.replace(printedInvoiceDate, '')))
+      .filter(Boolean),
+  );
+  return {
+    matched: observed.length === 1 && observed[0] === saved,
+    conflict: observed.some((value) => value !== saved),
+  };
+}
+
 function crop(
   kind: PaddleRegion['kind'],
   x: number,
@@ -1033,6 +1114,154 @@ function centerIn(line: RecognizedLine, region: PaddleRegion) {
     y >= region.y &&
     y <= region.y + region.height
   );
+}
+
+function sameLine(line: RecognizedLine, original: RecognizedLine) {
+  return (
+    line.x === original.x &&
+    line.y === original.y &&
+    line.text.trim() === original.text
+  );
+}
+
+function readExactNumber(
+  read: PaddleHeaderRead,
+  region: PaddleRegion,
+  invoiceNo: string,
+) {
+  const numbers = read.number.filter((line) => invoiceLabel.test(line.text));
+  const [number] = numbers;
+  return numbers.length === 1 &&
+    number.confidence >= CONFIDENCE &&
+    centerIn(number, region) &&
+    numberKey(number.text.replace(invoiceLabel, '')) === invoiceNo
+    ? number
+    : undefined;
+}
+
+interface InvoiceNumberPass {
+  invoiceId: number;
+  invoiceNo: string;
+  originalNumber: RecognizedLine;
+  regions: [PaddleRegion] | [PaddleRegion, PaddleRegion];
+  deliveryPlan?: PaddlePlan;
+}
+
+export function planInvoiceNumberPass(
+  page: ScanPage,
+  invoices: InvoiceCandidate[],
+): InvoiceNumberPass | undefined {
+  const e = extract([page]);
+  const [number] = e.numbers;
+  if (
+    !e.documentOk ||
+    !completeBoundary([page]) ||
+    e.numbers.length !== 1 ||
+    number.confidence < 0.8
+  )
+    return;
+  const n = number.label;
+  const invoiceNo = numberKey(number.text);
+  if (
+    !invoiceNo ||
+    !invoiceLabel.test(n.text) ||
+    numberKey(n.text.replace(invoiceLabel, '')) !== invoiceNo ||
+    n.y < 0.09 ||
+    n.y > 0.36 ||
+    n.height > 0.06
+  )
+    return;
+  const exact = invoices.filter((i) => numberKey(i.invoiceNo) === invoiceNo);
+  if (
+    exact.length !== 1 ||
+    !exact[0].eligible ||
+    printedDateEvidence(e, exact[0]).conflict
+  )
+    return;
+
+  const deliveryPlan = planPaddleRecovery(page, invoices);
+  const numberRegion =
+    deliveryPlan?.regions[0] ??
+    crop(
+      'number',
+      n.x - 0.016,
+      n.y - 0.009,
+      n.x + n.width + 0.025,
+      n.y + n.height + 0.01,
+    );
+  const description = page.lines.find(
+    (l) =>
+      /^description$/i.test(l.text.trim()) &&
+      l.y > 0.3 &&
+      l.y < 0.7 &&
+      l.x > 0.17 &&
+      l.x < 0.75,
+  );
+  const headingUnclear =
+    description &&
+    checkItems(e.rows, exact[0]).conflict &&
+    !page.lines.some(
+      (l) =>
+        /^(?:qty|quantity)$/i.test(l.text.trim()) &&
+        l.confidence >= CONFIDENCE &&
+        l.x > description.x + 0.15 &&
+        Math.abs(l.y - description.y) < 0.024,
+    );
+  const second = headingUnclear
+    ? crop('table', 0.08, description.y - 0.012, 0.98, description.y + 0.024)
+    : deliveryPlan?.regions[1];
+  return {
+    invoiceNo,
+    invoiceId: exact[0].id,
+    originalNumber: n,
+    regions: second ? [numberRegion, second] : [numberRegion],
+    deliveryPlan: second?.kind === 'ship' ? deliveryPlan : undefined,
+  };
+}
+
+export function applyInvoiceNumberPass(
+  page: ScanPage,
+  plan: InvoiceNumberPass,
+  read: PaddleHeaderRead,
+): ScanPage | undefined {
+  const [numberRegion, second] = plan.regions;
+  const number = readExactNumber(read, numberRegion, plan.invoiceNo);
+  if (!number) return;
+  const delivered =
+    plan.deliveryPlan && mergePaddleRecovery(page, plan.deliveryPlan, read);
+  if (delivered) return delivered;
+  let lines = page.lines.map((l) =>
+    sameLine(l, plan.originalNumber) ? number : l,
+  );
+  if (second?.kind === 'table') {
+    const trusted = (read.table || []).filter(
+      (l) => l.confidence >= CONFIDENCE && centerIn(l, second),
+    );
+    const descriptions = trusted.filter((l) =>
+      /^description$/i.test(l.text.trim()),
+    );
+    const quantities = trusted.filter((l) =>
+      /^(?:qty|quantity)$/i.test(l.text.trim()),
+    );
+    if (
+      descriptions.length === 1 &&
+      quantities.length === 1 &&
+      quantities[0].x > descriptions[0].x + 0.15 &&
+      Math.abs(quantities[0].y - descriptions[0].y) < 0.014
+    ) {
+      const isReplacedHeading = (l: RecognizedLine) =>
+        centerIn(l, second) &&
+        (/^(?:description|qty|quantity)$/i.test(l.text.trim()) ||
+          (l.confidence < CONFIDENCE &&
+            Math.abs(l.y - descriptions[0].y) < 0.017));
+      lines = [
+        ...lines.filter((l) => !isReplacedHeading(l)),
+        descriptions[0],
+        quantities[0],
+      ];
+    }
+  }
+  return { ...page, lines };
 }
 
 export function planPaddleRecovery(
@@ -1072,14 +1301,7 @@ export function planPaddleRecovery(
     return;
 
   const candidateDate = dateKey(destinations[0].invoiceDate);
-  const printedDates = evidence.headers[0].lines.filter(
-    (line) =>
-      /^invoice\s+date\b/i.test(line.text) ||
-      (printedInvoiceDate.test(line.text) &&
-        line.y > n.y &&
-        line.y - n.y < 0.055 &&
-        Math.abs(line.x - n.x) < 0.075),
-  );
+  const printedDates = invoiceDateLines(evidence, n);
   if (
     printedDates.some(
       (line) =>
@@ -1141,14 +1363,8 @@ export function mergePaddleRecovery(
   read: PaddleHeaderRead,
 ): ScanPage | undefined {
   const [numberRegion, shipRegion] = plan.regions;
-  const numbers = read.number.filter((line) => invoiceLabel.test(line.text));
-  if (
-    numbers.length !== 1 ||
-    numbers[0].confidence < CONFIDENCE ||
-    !centerIn(numbers[0], numberRegion) ||
-    numberKey(numbers[0].text.replace(invoiceLabel, '')) !== plan.invoiceNo
-  )
-    return;
+  const number = readExactNumber(read, numberRegion, plan.invoiceNo);
+  if (!number) return;
   if (
     read.ship.length < 3 ||
     read.ship.length > 10 ||
@@ -1168,20 +1384,14 @@ export function mergePaddleRecovery(
   )
     return;
 
-  const original = plan.originalNumber;
   return {
     page: page.page,
     lines: [
       ...page.lines.filter(
         (line) =>
-          !centerIn(line, shipRegion) &&
-          !(
-            line.x === original.x &&
-            line.y === original.y &&
-            line.text.trim() === original.text
-          ),
+          !centerIn(line, shipRegion) && !sameLine(line, plan.originalNumber),
       ),
-      numbers[0],
+      number,
       ...read.ship,
     ],
   };
@@ -1254,6 +1464,7 @@ function numberIdentity(numbers: Field[]): string {
 export function analyzePages(
   pages: ScanPage[],
   invoices: InvoiceCandidate[],
+  independentlyRead?: ReadonlyMap<number, number>,
 ): SlipProposal[] {
   const index = candidateIndex(invoices);
   const entries = [...pages]
@@ -1312,7 +1523,7 @@ export function analyzePages(
       .map((entry) => entry.page)
       .sort((a, b) => a.page - b.page);
     if (!completeBoundary(members)) continue;
-    const result = match(members, invoices, index);
+    const result = match(members, invoices, index, independentlyRead);
     if (!result.verified) continue;
     groups.set(head, { pages: members.map((page) => page.page), result });
     tails.forEach((tail) => assigned.add(tail));
@@ -1321,7 +1532,7 @@ export function analyzePages(
     if (assigned.has(entry)) return [];
     const group = groups.get(entry);
     if (group) return [group];
-    let result = match([entry.page], invoices, index);
+    let result = match([entry.page], invoices, index, independentlyRead);
     if (result.verified && candidateHeads.has(entry)) {
       result = {
         verified: false,

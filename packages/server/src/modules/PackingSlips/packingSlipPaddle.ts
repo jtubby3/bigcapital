@@ -1,6 +1,8 @@
 import {
   analyzePages,
+  applyInvoiceNumberPass,
   mergePaddleRecovery,
+  planInvoiceNumberPass,
   planPaddleRecovery,
 } from './packingSlipMatching';
 import {
@@ -67,4 +69,48 @@ export async function addPaddleSuggestions(
     };
   }
   return results;
+}
+
+export async function verifyScanOnlyMatches(
+  pages: ScanPage[],
+  invoices: InvoiceCandidate[],
+  proposals: SlipProposal[],
+  read: ReadHeader,
+): Promise<SlipProposal[]> {
+  const originals = new Map(pages.map((page) => [page.page, page]));
+  const revised = new Map<number, ScanPage>();
+  const confirmed = new Map<number, number>();
+  for (const proposal of proposals) {
+    if (proposal.result.verified || proposal.pages.length !== 1) continue;
+    const page = originals.get(proposal.pages[0]);
+    if (!page) continue;
+    const plan = planInvoiceNumberPass(page, invoices);
+    if (!plan) continue;
+    const reread = await read(page.page, plan.regions).catch(() => undefined);
+    const updated = reread && applyInvoiceNumberPass(page, plan, reread);
+    if (!updated) continue;
+    revised.set(page.page, updated);
+    confirmed.set(page.page, plan.invoiceId);
+  }
+  if (!confirmed.size) return proposals;
+  const verified = new Map(
+    analyzePages(
+      pages.map((page) => revised.get(page.page) || page),
+      invoices,
+      confirmed,
+    )
+      .filter(
+        (proposal) =>
+          proposal.pages.length === 1 &&
+          proposal.result.verified &&
+          proposal.result.route === 'invoice-number' &&
+          proposal.result.invoiceId === confirmed.get(proposal.pages[0]),
+      )
+      .map((proposal) => [proposal.pages[0], proposal.result]),
+  );
+  return proposals.map((proposal) => {
+    const result =
+      proposal.pages.length === 1 && verified.get(proposal.pages[0]);
+    return result ? { ...proposal, result } : proposal;
+  });
 }
