@@ -437,3 +437,160 @@ it('rechecks a pending page with PaddleOCR without writing or revisiting a confi
   expect(service['read']).toHaveBeenCalledTimes(1);
   expect(attached.evidence).toBe(evidence);
 });
+
+describe('fresh scan batches', () => {
+  it('queues the existing original as a new scan, including from a duplicate upload', async () => {
+    const { service } = fixture();
+    const original = {
+      id: 8,
+      batchId: 7,
+      key: 'tenant/packing-slips/original',
+      name: 'Original.pdf',
+      mime: 'application/pdf',
+      contentHash: 'same-document',
+      status: 'duplicate',
+      pageData: 'previous OCR',
+    };
+    const addBatch = jest.fn().mockResolvedValue([9]);
+    const addFile = jest.fn().mockResolvedValue([10]);
+    const enqueue = jest.fn();
+    const trx = (table: string) => ({
+      insert: table === 'packing_scan_batches' ? addBatch : addFile,
+    });
+    Object.assign(service, {
+      file: jest.fn().mockResolvedValue(original),
+      batch: jest.fn().mockResolvedValue({ id: 9, scanOnly: true }),
+      cls: { get: () => 4 },
+      db: () => ({ transaction: async (run) => run(trx) }),
+      enqueue,
+    });
+    const result = await service['rescan'](8);
+    expect(result).toEqual({ id: 9, scanOnly: true });
+    expect(addBatch).toHaveBeenCalledWith({ userId: 4, scanOnly: true });
+    expect(addFile).toHaveBeenCalledWith({
+      batchId: 9,
+      userId: 4,
+      key: original.key,
+      name: original.name,
+      mime: original.mime,
+      contentHash: original.contentHash,
+      status: 'queued',
+    });
+    expect(enqueue).toHaveBeenCalledWith(10);
+    expect(original.pageData).toBe('previous OCR');
+    expect(service['read']).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    'records the same automatic match with scanOnly=%s',
+    async (scanOnly) => {
+      const { service } = fixture();
+      const row = {
+        id: 10,
+        batchId: 9,
+        key: 'original',
+        mime: 'application/pdf',
+        attempt: 0,
+        status: 'queued',
+        contentHash: 'same-document',
+      };
+      const scan = jest.fn().mockResolvedValue([
+        {
+          page: 1,
+          lines: [
+            'Packing Slip',
+            'Invoice # 0001',
+            'Customer: Orchard Cafe',
+          ].map((text, index) => ({
+            text,
+            x: 0.1,
+            y: 0.1 + index * 0.06,
+            width: 0.3,
+            height: 0.02,
+            confidence: 0.99,
+          })),
+        },
+      ]);
+      const confirm = jest.fn();
+      const slips = [];
+      const sql = Object.assign(
+        (table: string) => ({
+          where: () => ({
+            update: async (values) => Object.assign(row, values),
+            whereNot: () => ({
+              sum: () => ({ first: async () => ({ total: 0 }) }),
+            }),
+            first: async () => slips[0],
+            orderBy: async () => slips,
+          }),
+          insert: async (values) => {
+            expect(table).toBe('packing_scan_slips');
+            slips.push({ ...values, id: 12, version: 1 });
+          },
+        }),
+        { transaction: async (run) => run(sql) },
+      );
+      Object.assign(service, {
+        file: async () => ({ ...row }),
+        batch: async () => ({ id: 9, scanOnly, cancelled: false }),
+        native: { scan },
+        db: () => sql,
+        confirm,
+      });
+      await service.processFile(10, 0);
+      expect(scan).toHaveBeenCalledTimes(1);
+      expect(row.status).toBe('ready');
+      expect(slips).toHaveLength(1);
+      expect(JSON.parse(slips[0].evidence)).toMatchObject({
+        verified: true,
+        invoiceId: 1,
+      });
+      expect(confirm).toHaveBeenCalledTimes(scanOnly ? 0 : 1);
+    },
+  );
+
+  it('blocks confirmation before reading the PDF or attempting invoice attachment', async () => {
+    const { service } = fixture();
+    Object.assign(service, {
+      file: async () => ({ batchId: 9, key: 'original' }),
+      batch: async () => ({ id: 9, scanOnly: true }),
+    });
+    await expect(service.confirm(7, 1, 2)).rejects.toThrow('scan-only batch');
+    expect(service['read']).not.toHaveBeenCalled();
+  });
+
+  it('keeps stored automatic matches and PaddleOCR suggestions distinct after refresh', async () => {
+    const { service } = fixture();
+    const evidence = [
+      { verified: true, invoiceId: 1 },
+      { verified: true, invoiceId: 1, paddleSuggestion: true },
+      { verified: false },
+    ];
+    const loadInvoices = jest.fn();
+    Object.assign(service, {
+      batch: async () => ({ id: 9, scanOnly: true }),
+      loadInvoices,
+      db: () => (table: string) => ({
+        where: () => ({
+          orderBy: async () =>
+            table === 'packing_scan_files'
+              ? [{ id: 10, status: 'ready', name: 'Original.pdf' }]
+              : evidence.map((result, index) => ({
+                  id: index + 1,
+                  fileId: 10,
+                  pages: [index + 1],
+                  status: 'review',
+                  evidence: result,
+                })),
+        }),
+      }),
+    });
+    const result = await service.getBatch(9, true);
+    expect(result.slips.map((slip) => slip.scanOutcome)).toEqual([
+      'automatic',
+      'paddle',
+      'review',
+    ]);
+    expect(loadInvoices).not.toHaveBeenCalled();
+  });
+});

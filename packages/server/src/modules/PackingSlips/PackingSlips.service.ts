@@ -66,6 +66,12 @@ const date = (value: any) =>
   value
     ? String(value instanceof Date ? value.toISOString() : value).slice(0, 10)
     : '';
+function matchOutcome(
+  evidence?: MatchResult,
+): 'automatic' | 'paddle' | 'review' {
+  if (!evidence?.verified || !evidence.invoiceId) return 'review';
+  return evidence.paddleSuggestion ? 'paddle' : 'automatic';
+}
 
 @Injectable()
 export class PackingSlipsService {
@@ -135,9 +141,20 @@ export class PackingSlipsService {
     if (!row) throw new NotFoundException('Scan batch not found.');
     return this.batchView(row);
   }
-  private batchView(row:any){
-    const {createdAtEpoch,...value}=row;
-    return {...value,cancelled:!!value.cancelled,createdAt:new Date(Number(createdAtEpoch)*1000).toISOString()};
+  private batchView(row: any) {
+    const { createdAtEpoch, ...value } = row;
+    return {
+      ...value,
+      cancelled: !!value.cancelled,
+      scanOnly: !!value.scanOnly,
+      createdAt: new Date(Number(createdAtEpoch) * 1000).toISOString(),
+    };
+  }
+  private async requireEditableBatch(id: number, trx?: Knex.Transaction) {
+    if ((await this.batch(id, trx)).scanOnly)
+      throw new ConflictException(
+        'This is a scan-only batch. Its results cannot change invoice attachments.',
+      );
   }
   private async file(id: number, trx?: Knex.Transaction, lock = false) {
     const q = (trx || this.db())(FILE).where({ id });
@@ -201,7 +218,10 @@ export class PackingSlipsService {
       ),
     );
     const invoiceMap = new Map(targets.filter(Boolean).map((i) => [i.id, i]));
-    const hasReview = recheck && slips.some((slip) => slip.status === 'review');
+    const hasReview =
+      !batch.scanOnly &&
+      recheck &&
+      slips.some((slip) => slip.status === 'review');
     const auto =
       hasReview ||
       slips.some(
@@ -296,6 +316,7 @@ export class PackingSlipsService {
             invoiceNo: invoice?.invoiceNo,
             customerName: invoice?.customerName,
             evidence,
+            scanOutcome: batch.scanOnly ? matchOutcome(evidence) : undefined,
             error: stale
               ? 'Invoice or attachment changed. Review and confirm again.'
               : slip.error,
@@ -362,6 +383,10 @@ export class PackingSlipsService {
     try {
       const result = await this.db().transaction(async (trx) => {
         const batch = await this.batch(batchId, trx, true);
+        if (batch.scanOnly)
+          throw new ConflictException(
+            'Start a new batch to upload another file.',
+          );
         if (batch.cancelled)
           throw new ConflictException(
             'This batch is cancelled. Create a new batch to upload scans.',
@@ -378,6 +403,10 @@ export class PackingSlipsService {
           throw new BadRequestException('A batch supports up to 20 files.');
         const previous = await trx(FILE)
           .where({ contentHash, status: 'ready' })
+          .whereIn(
+            'batchId',
+            trx(BATCH).select('id').where({ scanOnly: false }),
+          )
           .first();
         key = previous?.key || (await this.put(bytes, mime));
         const [id] = await trx(FILE).insert({
@@ -407,6 +436,28 @@ export class PackingSlipsService {
         await this.removeObject(key).catch(() => undefined);
       throw error;
     }
+  }
+  async rescan(fileId: number) {
+    await this.access(true);
+    const userId = this.cls.get('userId');
+    const { batchId, queuedId } = await this.db().transaction(async (trx) => {
+      const source = await this.file(fileId, trx, true);
+      if (!['ready', 'duplicate'].includes(source.status))
+        throw new ConflictException('Wait for the original scan to finish.');
+      const [batchId] = await trx(BATCH).insert({ userId, scanOnly: true });
+      const [queuedId] = await trx(FILE).insert({
+        batchId,
+        userId,
+        key: source.key,
+        name: source.name,
+        mime: source.mime,
+        contentHash: source.contentHash,
+        status: 'queued',
+      });
+      return { batchId, queuedId };
+    });
+    await this.enqueue(queuedId);
+    return this.batch(batchId);
   }
   private jobId(organizationId: string, file: any) {
     return `packing-${hash(organizationId)}-${file.id}-${file.attempt}`;
@@ -501,7 +552,8 @@ export class PackingSlipsService {
     const expected = { id: fileId, attempt: file.attempt };
     try {
       await this.access(true);
-      if ((await this.batch(file.batchId)).cancelled) {
+      const batch = await this.batch(file.batchId);
+      if (batch.cancelled) {
         await this.db()(FILE).where(expected).update({ status: 'cancelled' });
         return;
       }
@@ -566,9 +618,11 @@ export class PackingSlipsService {
             status: 'review',
           });
       });
-      const slips = await this.db()(SLIP)
-        .where({ fileId, status: 'review', superseded: false })
-        .orderBy('id');
+      const slips = batch.scanOnly
+        ? []
+        : await this.db()(SLIP)
+            .where({ fileId, status: 'review', superseded: false })
+            .orderBy('id');
       for (const raw of slips) {
         if (Date.now() > deadline)
           throw new BadRequestException(
@@ -586,9 +640,7 @@ export class PackingSlipsService {
         if (
           slip.version === 1 &&
           !slip.confirmedBy &&
-          slip.evidence.verified &&
-          !slip.evidence.paddleSuggestion &&
-          slip.evidence.invoiceId
+          matchOutcome(slip.evidence) === 'automatic'
         )
           try {
             await this.confirm(
@@ -762,6 +814,7 @@ export class PackingSlipsService {
       throw new BadRequestException('Choose an existing invoice.');
     const current = await this.slip(id),
       file = await this.file(current.fileId);
+    await this.requireEditableBatch(file.batchId);
     const buffer = await this.native.extract(
       await this.read(file.key),
       file.mime,
@@ -887,7 +940,8 @@ export class PackingSlipsService {
     await this.access(true, true);
     const current = await this.slip(id);
     await this.db().transaction(async (trx) => {
-      await this.file(current.fileId, trx, true);
+      const file = await this.file(current.fileId, trx, true);
+      await this.requireEditableBatch(file.batchId, trx);
       const slip = await this.slip(id, trx, true);
       requireVersion(slip.version, version);
       if (slip.superseded)
@@ -919,6 +973,7 @@ export class PackingSlipsService {
     const expected = validateSelections(versions, 200);
     await this.db().transaction(async (trx) => {
       const file = await this.file(fileId, trx, true);
+      await this.requireEditableBatch(file.batchId, trx);
       if (!['ready', 'cancelled'].includes(file.status) || !file.pageData)
         throw new ConflictException(
           'Wait for scan processing to finish before regrouping.',

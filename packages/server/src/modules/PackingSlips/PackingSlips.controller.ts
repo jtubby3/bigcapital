@@ -89,6 +89,13 @@ export class PackingSlipsController {
   ) {
     return this.slips.retry(id);
   }
+  @Post('files/:id/rescan')
+  @ApiOperation({
+    summary: 'Run a new scan without attaching invoice documents',
+  })
+  rescan(@Param('id', ParseIntPipe) id: number) {
+    return this.slips.rescan(id);
+  }
   @Post('files/:id/regroup') @HttpCode(200) regroup(
     @Param('id', ParseIntPipe) id: number,
     @Body() body: RegroupPackingSlipsDto,

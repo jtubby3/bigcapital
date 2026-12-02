@@ -10,6 +10,7 @@ import type { PackingSlipSelection } from '@/hooks/query/invoices';
 
 export interface MatchEvidence {
   verified: boolean;
+  invoiceId?: number;
   manualConfirmation?: boolean;
   route: string;
   reasons: string[];
@@ -31,6 +32,7 @@ export interface SlipAttachment extends PackingSlipSelection {
 export interface PackingSlip extends Omit<SlipAttachment, 'status'> {
   fileId: number;
   status: SlipAttachment['status'] | 'review' | 'ignored' | 'duplicate';
+  scanOutcome?: 'automatic' | 'paddle' | 'review';
   invoiceId?: number;
   invoiceNo?: string;
   customerName?: string;
@@ -52,6 +54,7 @@ export interface BatchSummary {
   id: number;
   cancelled: boolean;
   createdAt?: string;
+  scanOnly?: boolean;
 }
 export interface ScanBatch extends BatchSummary {
   files: ScanFile[];

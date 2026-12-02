@@ -31,6 +31,40 @@ const MAX_FILE_SIZE = 25 * 1024 * 1024;
 const pending = (batch?: ScanBatch) =>
   !batch?.cancelled &&
   batch?.files?.some((file) => ['queued', 'processing'].includes(file.status));
+const outcomeText = {
+  automatic: 'Automatic match',
+  paddle: 'PaddleOCR suggestion',
+  review: 'Needs review',
+};
+
+function ScanSummary({ slips }: { slips: PackingSlip[] }) {
+  const counts = { automatic: 0, paddle: 0, review: 0 };
+  for (const slip of slips)
+    counts[slip.scanOutcome || 'review'] += slip.pages.length;
+  const total = counts.automatic + counts.paddle + counts.review;
+  return (
+    <Callout role="status">
+      <strong>
+        {counts.automatic} of {total} pages matched automatically
+      </strong>
+      <div>
+        {counts.paddle} from PaddleOCR · {counts.review} need review
+      </div>
+    </Callout>
+  );
+}
+
+function invoiceMatchLabel(slip: PackingSlip) {
+  if (slip.invoiceNo) return `${slip.invoiceNo} · ${slip.customerName || ''}`;
+  if (!slip.scanOutcome) return 'No confirmed invoice';
+  const evidence = slip.evidence;
+  const candidate = evidence?.candidates.find(
+    (entry) => entry.invoiceId === evidence.invoiceId,
+  );
+  return candidate && slip.scanOutcome !== 'review'
+    ? `${candidate.invoiceNo} · ${candidate.customerName}`
+    : 'No verified invoice';
+}
 
 export function PackingSlipsPage() {
   const api = usePackingSlipApi();
@@ -253,6 +287,7 @@ export function PackingSlipsPage() {
                   ? new Date(item.createdAt).toLocaleString()
                   : ''}
                 {item.cancelled ? ' · Cancelled' : ''}
+                {item.scanOnly ? ' · Scan only' : ''}
               </small>
             </Button>
           ))}
@@ -260,11 +295,15 @@ export function PackingSlipsPage() {
         <section className={styles.content} aria-label="Batch review">
           <div className={styles.upload}>
             <h2>{id ? `Batch ${id}` : 'Start a scan batch'}</h2>
-            <p>
-              A mixed PDF can contain multiple customers. Review page groups
-              before confirming uncertain matches.
-            </p>
-            {canEdit && (
+            {current?.scanOnly ? (
+              <p>Scan only. This batch checks invoice matches.</p>
+            ) : (
+              <p>
+                A mixed PDF can contain multiple customers. Review page groups
+                before confirming uncertain matches.
+              </p>
+            )}
+            {canEdit && !current?.scanOnly && (
               <>
                 <label htmlFor="packing-slip-files">
                   Choose scans · PDF, PNG or JPEG · 25 MiB each · 200 pages per
@@ -309,7 +348,7 @@ export function PackingSlipsPage() {
                   <Button
                     disabled={busy || batch.isFetching}
                     onClick={() => {
-                      if (recheck || pending(current)) {
+                      if (current.scanOnly || recheck || pending(current)) {
                         batch.refetch();
                         return;
                       }
@@ -356,6 +395,10 @@ export function PackingSlipsPage() {
                 </Callout>
               )}
               {current.files.length === 0 && <p>No files uploaded yet.</p>}
+              {current.scanOnly &&
+                current.files.some((file) => file.status === 'ready') && (
+                  <ScanSummary slips={current.slips} />
+                )}
               {current.files.map((file) => (
                 <article key={file.id} className={styles.file}>
                   <div className={styles.row}>
@@ -368,7 +411,25 @@ export function PackingSlipsPage() {
                     </div>
                     <div className={styles.buttons}>
                       {canEdit &&
-                        ['failed', 'queued', 'processing'].includes(file.status) &&
+                        ['ready', 'duplicate'].includes(file.status) && (
+                          <Button
+                            disabled={busy || !health.data?.available}
+                            onClick={() =>
+                              run(async () => {
+                                const next = await api.post<BatchSummary>(
+                                  `/files/${file.id}/rescan`,
+                                );
+                                selectBatch(next.id);
+                              })
+                            }
+                          >
+                            Rescan in new batch
+                          </Button>
+                        )}
+                      {canEdit &&
+                        ['failed', 'queued', 'processing'].includes(
+                          file.status,
+                        ) &&
                         !current.cancelled && (
                           <Button
                             disabled={busy}
@@ -376,7 +437,9 @@ export function PackingSlipsPage() {
                               run(() => api.post(`/files/${file.id}/retry`))
                             }
                           >
-                            {file.status === 'failed' ? 'Retry file' : 'Check / resume processing'}
+                            {file.status === 'failed'
+                              ? 'Retry file'
+                              : 'Check / resume processing'}
                           </Button>
                         )}
                       {!!file.pageCount &&
@@ -385,7 +448,7 @@ export function PackingSlipsPage() {
                             disabled={busy}
                             onClick={() => setRegroup(file)}
                           >
-                            {canRemove
+                            {canRemove && !current.scanOnly
                               ? 'Review / split pages'
                               : 'View source pages'}
                           </Button>
@@ -403,24 +466,23 @@ export function PackingSlipsPage() {
                           <strong>Pages {slip.pages.join(', ')}</strong>{' '}
                           <Tag
                             intent={
-                              slip.status === 'attached'
+                              slip.status === 'attached' ||
+                              slip.scanOutcome === 'automatic'
                                 ? Intent.SUCCESS
                                 : ['review', 'stale'].includes(slip.status)
                                   ? Intent.WARNING
                                   : Intent.NONE
                             }
                           >
-                            {slip.status === 'attached'
-                              ? 'Confirmed'
-                              : ['review', 'stale'].includes(slip.status)
-                                ? 'Needs review'
-                                : slip.status}
+                            {slip.scanOutcome
+                              ? outcomeText[slip.scanOutcome]
+                              : slip.status === 'attached'
+                                ? 'Confirmed'
+                                : ['review', 'stale'].includes(slip.status)
+                                  ? 'Needs review'
+                                  : slip.status}
                           </Tag>
-                          <p>
-                            {slip.invoiceNo
-                              ? `${slip.invoiceNo} · ${slip.customerName || ''}`
-                              : 'No confirmed invoice'}
-                          </p>
+                          <p>{invoiceMatchLabel(slip)}</p>
                           <Evidence slip={slip} />
                           {slip.error && (
                             <Callout intent={Intent.WARNING}>
@@ -439,7 +501,8 @@ export function PackingSlipsPage() {
                           >
                             Review invoice
                           </Button>
-                          {canRemove &&
+                          {!current.scanOnly &&
+                            canRemove &&
                             ['attached', 'stale'].includes(slip.status) && (
                               <Button
                                 disabled={busy}
@@ -454,20 +517,22 @@ export function PackingSlipsPage() {
                                 Detach
                               </Button>
                             )}
-                          {canRemove && slip.status !== 'ignored' && (
-                            <Button
-                              disabled={busy}
-                              onClick={() =>
-                                run(() =>
-                                  api.post(`/slips/${slip.id}/ignore`, {
-                                    version: slip.version,
-                                  }),
-                                )
-                              }
-                            >
-                              Ignore
-                            </Button>
-                          )}
+                          {!current.scanOnly &&
+                            canRemove &&
+                            slip.status !== 'ignored' && (
+                              <Button
+                                disabled={busy}
+                                onClick={() =>
+                                  run(() =>
+                                    api.post(`/slips/${slip.id}/ignore`, {
+                                      version: slip.version,
+                                    }),
+                                  )
+                                }
+                              >
+                                Ignore
+                              </Button>
+                            )}
                         </div>
                       </div>
                     ))}
@@ -481,7 +546,11 @@ export function PackingSlipsPage() {
         <InvoiceReview
           key={selectedReview.id}
           slip={selectedReview}
-          canConfirm={canEdit && (!selectedReview.invoiceId || canRemove)}
+          canConfirm={
+            !current?.scanOnly &&
+            canEdit &&
+            (!selectedReview.invoiceId || canRemove)
+          }
           onClose={closeReview}
         />
       )}
@@ -492,7 +561,7 @@ export function PackingSlipsPage() {
           slips={current.slips.filter(
             (slip) => slip.fileId === selectedFile.id,
           )}
-          canRegroup={canRemove}
+          canRegroup={canRemove && !current.scanOnly}
           onClose={() => setRegroup(undefined)}
         />
       )}
