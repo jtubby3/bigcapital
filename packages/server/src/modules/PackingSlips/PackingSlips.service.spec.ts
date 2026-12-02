@@ -276,3 +276,92 @@ describe('saved scan recovery', () => {
     expect(s.service['native'].scan).not.toHaveBeenCalled();
   });
 });
+
+describe('rechecking a finished batch', () => {
+  it('reassesses only pending matches without writing or detaching', async () => {
+    const { service, slip } = fixture();
+    const oldEvidence = {
+      verified: false,
+      route: 'review',
+      reasons: ['Previous OCR result'],
+      candidates: [],
+    };
+    const pending = {
+      id: 8,
+      fileId: 2,
+      pages: [1],
+      version: 1,
+      status: 'review',
+      evidence: oldEvidence,
+    };
+    const attached = {
+      ...slip,
+      fileId: 2,
+      pages: [2],
+      confirmedBy: 'manual',
+      evidence: oldEvidence,
+    };
+    const pageData = [
+      {
+        page: 1,
+        lines: [
+          {
+            text: 'PACKING SLIP',
+            x: 0.1,
+            y: 0.1,
+            width: 0.3,
+            height: 0.02,
+            confidence: 0.99,
+          },
+          {
+            text: 'Invoice # 0001',
+            x: 0.1,
+            y: 0.16,
+            width: 0.3,
+            height: 0.02,
+            confidence: 0.99,
+          },
+          {
+            text: 'Customer: Orchard Cafe',
+            x: 0.1,
+            y: 0.23,
+            width: 0.3,
+            height: 0.02,
+            confidence: 0.99,
+          },
+        ],
+      },
+    ];
+    Object.assign(service, {
+      batch: async () => ({ id: 4, cancelled: false }),
+      isCurrent: async () => true,
+      db: () => (table: string) => ({
+        where: () => ({
+          orderBy: async () =>
+            table === 'packing_scan_files'
+              ? [
+                  {
+                    id: 2,
+                    name: 'Original.pdf',
+                    status: 'ready',
+                    pageData: JSON.stringify(pageData),
+                  },
+                ]
+              : [pending, attached],
+        }),
+      }),
+    });
+    const refreshed = await service.getBatch(4, true);
+    expect(refreshed.slips[0]).toMatchObject({
+      status: 'review',
+      version: 1,
+      evidence: { verified: true, invoiceId: 1 },
+    });
+    expect(refreshed.slips[1]).toMatchObject({
+      status: 'attached',
+      version: 2,
+      evidence: oldEvidence,
+    });
+    expect(pending.evidence).toBe(oldEvidence);
+  });
+});

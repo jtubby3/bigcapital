@@ -47,8 +47,11 @@ const customerLabel = /^(?:customer(?:\s+name)?|sold\s+to)\s*(?:[:#]\s*|$)/i;
 const billingLabel = /^bill(?:ed)?\s+to\b\s*:?\s*/i;
 const billingDepartment =
   /^(?:ACCOUNTING|ACCOUNTS PAYABLE|ACCOUNTS RECEIVABLE|BILLING|FINANCE)(?: (?:DEPARTMENT|DEPT))?$/;
+const attentionLine = /^(?:ATTN|ATTENTION|CARE OF|C O|MR|MRS|MS|MISS|DR) /;
 const billingAddressLine =
   /^(?:(?:PO|P O|POST OFFICE) BOX \d|(?:UNIT|SUITE|APT|APARTMENT|FLOOR|BLDG|BUILDING) \d|\d+[A-Z]?(?: \d+[A-Z]?)? (?:.+ )?(?:STREET|ST|ROAD|RD|LANE|LN|DRIVE|DR|AVENUE|AVE|BOULEVARD|BLVD|COURT|CT|WAY|PLACE|PL|CIRCLE|CIR|HIGHWAY|HWY|PARKWAY|PKWY|TERRACE|TER|TRAIL|TRL)\b)/;
+const postalAddressLine =
+  /\b[A-Z]{2}\s+\d{5}(?:-\d{4})?\s+(?:USA?|UNITED STATES(?: OF AMERICA)?)$/i;
 const addressLabel =
   /^(?:(?:ship|deliver)\s+to|(?:shipping|delivery)\s+address)\b\s*:?\s*/i;
 const referenceLabel =
@@ -92,7 +95,7 @@ interface Row {
 interface Field {
   text: string;
   confidence: number;
-  firstConfidence: number;
+  partConfidences: number[];
   page: number;
   parts: string[];
 }
@@ -162,12 +165,12 @@ function fields(
       consumed.add(line);
       const inline = line.text.replace(label, '').trim();
       let confidence = line.confidence;
-      let firstConfidence = inline ? confidence : 0;
+      const partConfidences = inline ? [confidence] : [];
       const parts = inline ? [inline] : [];
       let lastY = line.y;
       const add = (value: RecognizedLine) => {
         confidence = Math.min(confidence, value.confidence);
-        if (!parts.length) firstConfidence = confidence;
+        partConfidences.push(Math.min(line.confidence, value.confidence));
         parts.push(value.text);
         consumed.add(value);
         lastY = value.y;
@@ -183,8 +186,10 @@ function fields(
       )
         add(beside);
       if (block || !parts.length) {
-        for (const next of rows.slice(index + 1, index + 7)) {
+        for (const next of rows.slice(index + 1)) {
           if (
+            parts.length >= 9 ||
+            next.lines[0].y - line.y > 0.24 ||
             next.lines[0].y - lastY > 0.08 ||
             next.lines.some(
               (cell) =>
@@ -203,7 +208,8 @@ function fields(
             aligned.length !== 1 ||
             anyField(aligned[0].text) ||
             footer.test(aligned[0].text) ||
-            /^.+\s+\d+(?:\.\d+)?\s+[a-z]+$/i.test(aligned[0].text)
+            (/^.+\s+\d+(?:\.\d+)?\s+[a-z]+$/i.test(aligned[0].text) &&
+              !(block && postalAddressLine.test(aligned[0].text)))
           )
             break;
           add(aligned[0]);
@@ -213,7 +219,7 @@ function fields(
       result.push({
         text: parts.join(' '),
         confidence: parts.length ? confidence : 0,
-        firstConfidence,
+        partConfidences,
         page: page.page,
         parts,
       });
@@ -271,7 +277,7 @@ function extract(pages: ScanPage[]): Evidence {
     evidence.dates.push(...fields(page, rows, dateLabel, consumed));
     if (lines.some((line) => line.confidence < CONFIDENCE))
       evidence.reasons.push(
-        `Page ${page.page}: low-confidence OCR cannot establish automatic verification.`,
+        `Page ${page.page}: some text has low OCR confidence.`,
       );
     evidence.rows.push(
       ...rows.filter((row) => !row.lines.some((line) => consumed.has(line))),
@@ -321,6 +327,40 @@ function dateKey(value: string): string {
     : '';
 }
 
+// A printed address block can start with an attention line before the account.
+function recipient(field: Field, minimum = CONFIDENCE): string {
+  const parts = field.parts.map(words);
+  const index =
+    parts.length > 1 &&
+    attentionLine.test(parts[0]) &&
+    !billingAddressLine.test(parts[1]) &&
+    distinctiveName(parts[1])
+      ? 1
+      : 0;
+  const value = parts[index];
+  return value &&
+    field.partConfidences[index] >= minimum &&
+    distinctiveName(value) &&
+    !billingAddressLine.test(value) &&
+    !billingDepartment.test(value)
+    ? value
+    : '';
+}
+
+function destination(parts: string[], name: string): string {
+  const normalized = parts.map(words).filter(Boolean);
+  const value = normalized.join(' ');
+  if (
+    normalized.length > 2 &&
+    attentionLine.test(normalized[0]) &&
+    normalized[1] === name
+  )
+    return normalized.slice(2).join(' ');
+  return name && value.startsWith(name + ' ')
+    ? value.slice(name.length + 1)
+    : value;
+}
+
 function candidateIndex(invoices: InvoiceCandidate[]) {
   const names = new Map<string, Set<number>>();
   const addresses = new Map<string, Set<number>>();
@@ -329,7 +369,13 @@ function candidateIndex(invoices: InvoiceCandidate[]) {
   for (const invoice of invoices) {
     for (const [map, key] of [
       [names, words(invoice.customerName)],
-      [addresses, words(invoice.shippingAddress)],
+      [
+        addresses,
+        destination(
+          invoice.shippingAddress.split(/\r?\n/),
+          words(invoice.customerName),
+        ),
+      ],
     ] as const) {
       const customers = map.get(key) || new Set<number>();
       customers.add(invoice.customerId);
@@ -365,27 +411,39 @@ function assess(
 ): Assessment {
   const reasons: string[] = [];
   const name = words(invoice.customerName);
-  const address = words(invoice.shippingAddress);
+  const address = destination(invoice.shippingAddress.split(/\r?\n/), name);
   const explicitCustomers = highValues(e.customers);
   const destinations = highValues(e.addresses);
-  const addresses = destinations.map((value) =>
-    value !== address && value.startsWith(name + ' ')
-      ? value.slice(name.length + 1)
-      : value,
+  // Strong invoice number plus two exact account readings and a complete,
+  // exact address can corroborate modest OCR uncertainty in that address.
+  const exactNumber = highValues(e.numbers, numberKey).includes(
+    numberKey(invoice.invoiceNo),
   );
-  const billedNames = e.billing
-    .filter((field) => field.firstConfidence >= CONFIDENCE)
-    .map((field) => words(field.parts[0]))
+  const corroborated = new Set(
+    exactNumber &&
+    distinctiveAddress(address) &&
+    index.names.get(name)?.size === 1
+      ? e.addresses.filter(
+          (field) =>
+            field.confidence >= 0.85 &&
+            recipient(field, 0.87) === name &&
+            destination(field.parts, name) === address &&
+            e.billing.some(
+              (bill) =>
+                bill.page === field.page && recipient(bill, 0.87) === name,
+            ),
+        )
+      : [],
+  );
+  const addresses = e.addresses
     .filter(
-      (value) =>
-        distinctiveName(value) &&
-        !billingAddressLine.test(value) &&
-        !billingDepartment.test(value),
-    );
-  const shippedNames = e.addresses
-    .filter((field) => field.confidence >= CONFIDENCE)
-    .map((field) => words(field.parts[0]));
+      (field) => field.confidence >= CONFIDENCE || corroborated.has(field),
+    )
+    .map((field) => destination(field.parts, name));
+  const billedNames = e.billing.map(recipient).filter(Boolean);
+  const shippedNames = e.addresses.map(recipient).filter(Boolean);
   const namePresent =
+    corroborated.size > 0 ||
     explicitCustomers.includes(name) ||
     billedNames.includes(name) ||
     shippedNames.includes(name) ||
@@ -414,7 +472,7 @@ function assess(
     ...e.references,
     ...e.tracking,
     ...e.dates,
-  ].some((field) => field.confidence < CONFIDENCE);
+  ].some((field) => field.confidence < CONFIDENCE && !corroborated.has(field));
   let conflict = customerConflict || addressConflict || uncertain;
   if (uncertain)
     reasons.push(
@@ -481,10 +539,13 @@ function assess(
       (customer ? 4 : 0) +
       (addressMatch ? 3 : 0) +
       (uniqueReference ? 4 : 0) +
-      (itemCheck.lines ? 2 : 0) +
+      (itemCheck.lines ? 2 : itemCheck.quantityMatches ? 1 : 0) +
       (date ? 1 : 0) +
-      (highValues(e.numbers, numberKey).includes(numberKey(invoice.invoiceNo))
-        ? 10
+      (e.numbers.some(
+        (field) =>
+          field.text && numberKey(field.text) === numberKey(invoice.invoiceNo),
+      )
+        ? 20
         : 0),
     customer,
     address: addressMatch,
@@ -497,14 +558,13 @@ function assess(
   };
 }
 
-function checkItems(
-  rows: Row[],
-  invoice: InvoiceCandidate,
-): { lines: boolean; complete: boolean; conflict: boolean; reasons: string[] } {
+function checkItems(rows: Row[], invoice: InvoiceCandidate) {
+  const printedQuantities = new Map<number, number>();
   const totals = new Map<number, number>();
   let unsafe = false;
   let conflict = false;
   let inTable = false;
+  let quantityColumn: number | undefined;
   const aliases = invoice.entries.map((entry) =>
     unique(
       [
@@ -523,6 +583,10 @@ function checkItems(
   for (const row of rows) {
     if (tableHeader.test(row.text)) {
       inTable = true;
+      const heading = row.lines.find((line) =>
+        /^(?:quantity|qty)$/i.test(line.text),
+      );
+      if (heading) quantityColumn = heading.x;
       continue;
     }
     if (
@@ -535,13 +599,26 @@ function checkItems(
       )
     ) {
       inTable = false;
+      quantityColumn = undefined;
       continue;
     }
     if (anyField(row.text)) continue;
-    const parsed =
-      /^(.+?)\s+([+\-]?\d+(?:\.\d+)?)(?:\s+([a-z][a-z0-9 /]*))?$/i.exec(
-        row.text,
-      );
+    const last = row.lines[row.lines.length - 1];
+    const columnQuantity =
+      inTable &&
+      quantityColumn !== undefined &&
+      row.lines.length > 1 &&
+      last.x >= quantityColumn - 0.04
+        ? /^([+\-]?\d+(?:\.\d+)?)(?:\s+([a-z][a-z0-9 /]*))?$/i.exec(last.text)
+        : null;
+    const parsed = columnQuantity
+      ? [row.text, row.lines[0].text, columnQuantity[1], columnQuantity[2]]
+      : /^(.+?)\s+([+\-]?\d+(?:\.\d+)?)(?:\s+([a-z][a-z0-9 /]*))?$/i.exec(
+          row.text,
+        );
+    const confidence = columnQuantity
+      ? Math.min(row.lines[0].confidence, last.confidence)
+      : row.confidence;
     const text = numberKey(row.text);
     const possibleItem = aliases.some((values) =>
       values.some((alias) => text === alias || text.startsWith(alias + ' ')),
@@ -552,20 +629,39 @@ function checkItems(
       continue;
     }
     const identity = numberKey(parsed[1]);
+    const candidates = columnQuantity
+      ? row.lines
+          .slice(0, -1)
+          .filter((line) => line.confidence >= CONFIDENCE)
+          .map((line) => numberKey(line.text))
+      : [identity];
     const matches = aliases
-      .map((values, i) => (values.includes(identity) ? i : -1))
+      .map((values, i) =>
+        candidates.some((value) => values.includes(value)) ? i : -1,
+      )
       .filter((i) => i >= 0);
     if (!inTable && !possibleItem && !parsed[3]) continue;
-    if (matches.length !== 1 || row.confidence < CONFIDENCE) {
+    if (matches.length !== 1 || confidence < CONFIDENCE) {
       unsafe = true;
       conflict ||=
         matches.length === 0 &&
-        row.confidence >= CONFIDENCE &&
+        confidence >= CONFIDENCE &&
         (endsInUnit || inTable);
       continue;
     }
     const index = matches[0];
     const quantity = Number(parsed[2]);
+    if (
+      columnQuantity &&
+      !parsed[3] &&
+      quantity > 0 &&
+      Number.isFinite(quantity)
+    ) {
+      printedQuantities.set(
+        index,
+        (printedQuantities.get(index) || 0) + quantity,
+      );
+    }
     // Units must be explicit and exactly equal: never infer case/piece conversions.
     const unit = numberKey(invoice.entries[index].unit);
     if (
@@ -601,14 +697,23 @@ function checkItems(
         numberKey(entry.code || entry.name || entry.description),
       ),
     ).size === invoice.entries.length;
+  const quantityMatches = [...printedQuantities].filter(
+    ([index, quantity]) => quantity === invoice.entries[index].quantity,
+  ).length;
   return {
     lines,
     complete,
     conflict,
+    quantityMatches,
     reasons: [
       lines
         ? `Item identities, explicit units and shipped quantities matched (${totals.size} distinct items${complete ? ', complete delivery' : ''}).`
         : `Item/quantity evidence ${conflict ? 'conflicts' : unsafe ? 'is incomplete or uncertain' : 'is missing'}.`,
+      ...(quantityMatches
+        ? [
+            `Printed item and quantity matched for ${quantityMatches} line(s). Units were not printed.`,
+          ]
+        : []),
     ],
   };
 }
@@ -623,6 +728,7 @@ function match(
     .map((invoice) => assess(evidence, invoice, index))
     .sort((a, b) => b.score - a.score || a.invoice.id - b.invoice.id);
   const candidates = assessed
+    .filter((assessment) => assessment.score > 0)
     .slice(0, 10)
     .map((a) => ({
       invoiceId: a.invoice.id,

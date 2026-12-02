@@ -148,7 +148,7 @@ export class PackingSlipsService {
     if (!row) throw new NotFoundException('Packing slip not found.');
     return unpack(row);
   }
-  async getBatch(id: number) {
+  async getBatch(id: number, recheck = false) {
     await this.access();
     const batch = await this.batch(id);
     const files = await this.db()(FILE).where({ batchId: id }).orderBy('id');
@@ -161,11 +161,22 @@ export class PackingSlipsService {
       ),
     );
     const invoiceMap = new Map(targets.filter(Boolean).map((i) => [i.id, i]));
-    const auto = slips.some(
-      (s) => s.status === 'attached' && s.confirmedBy === 'automatic',
-    )
-      ? await this.loadInvoices()
-      : undefined;
+    const hasReview = recheck && slips.some((slip) => slip.status === 'review');
+    const auto =
+      hasReview ||
+      slips.some(
+        (s) => s.status === 'attached' && s.confirmedBy === 'automatic',
+      )
+        ? await this.loadInvoices()
+        : undefined;
+    const reviewPages = new Map<number, ScanPage[]>();
+    if (hasReview && auto?.length) {
+      for (const file of files) {
+        if (file.status === 'ready' && file.pageData) {
+          reviewPages.set(file.id, unpack(file).pageData);
+        }
+      }
+    }
     return {
       ...batch,
       files: files.map(({ id, name, status, error, pageCount }) => ({
@@ -183,6 +194,14 @@ export class PackingSlipsService {
           const stale =
             slip.status === 'attached' &&
             !(await this.isCurrent(slip, invoice, undefined, auto));
+          const pages =
+            slip.status === 'review' && reviewPages.get(slip.fileId);
+          const evidence = pages
+            ? matchSlip(
+                pages.filter((page) => slip.pages.includes(page.page)),
+                auto,
+              )
+            : slip.evidence;
           return {
             id: slip.id,
             fileId: slip.fileId,
@@ -193,7 +212,7 @@ export class PackingSlipsService {
             invoiceId: slip.invoiceId,
             invoiceNo: invoice?.invoiceNo,
             customerName: invoice?.customerName,
-            evidence: slip.evidence,
+            evidence,
             error: stale
               ? 'Invoice or attachment changed. Review and confirm again.'
               : slip.error,

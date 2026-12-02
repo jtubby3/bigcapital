@@ -52,8 +52,11 @@ export class PackingSlipsController {
   }
   @Get('batches/:id')
   @ApiOperation({ summary: 'Get packing scan batch progress and matches' })
-  get(@Param('id', ParseIntPipe) id: number) {
-    return this.slips.getBatch(id);
+  get(
+    @Param('id', ParseIntPipe) id: number,
+    @Query('recheck') recheck?: string,
+  ) {
+    return this.slips.getBatch(id, recheck === 'true');
   }
   @Post('batches/:id/files')
   @HttpCode(200)

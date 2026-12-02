@@ -41,6 +41,7 @@ export function PackingSlipsPage() {
   const params = new URLSearchParams(location.search);
   const id = Number(params.get('batch')) || undefined;
   const requestedSlip = Number(params.get('slip')) || undefined;
+  const recheck = params.get('recheck') === 'true';
   const [busy, setBusy] = useState(false);
   const [uploadProgress, setUploadProgress] = useState('');
   const [error, setError] = useState('');
@@ -60,8 +61,12 @@ export function PackingSlipsPage() {
     enabled: canView,
   });
   const batch = useQuery<ScanBatch, Error>({
-    queryKey: [...api.queryKey, 'batch', id],
-    queryFn: ({ signal }) => api.get(`/batches/${id}`, signal),
+    queryKey: [...api.queryKey, 'batch', id, recheck],
+    queryFn: ({ signal }) =>
+      api.get(`/batches/${id}${recheck ? '?recheck=true' : ''}`, signal),
+    placeholderData: recheck
+      ? (previous) => (previous?.id === id ? previous : undefined)
+      : undefined,
     enabled: !!id && canView,
     refetchInterval: (query) => (pending(query.state.data) ? 2000 : false),
     refetchIntervalInBackground: false,
@@ -301,7 +306,20 @@ export function PackingSlipsPage() {
               <div className={styles.row}>
                 <h2>Files and matches</h2>
                 <div className={styles.buttons}>
-                  <Button disabled={busy} onClick={() => batch.refetch()}>
+                  <Button
+                    disabled={busy || batch.isFetching}
+                    onClick={() => {
+                      if (recheck || pending(current)) {
+                        batch.refetch();
+                        return;
+                      }
+                      params.set('recheck', 'true');
+                      history.replace({
+                        pathname: location.pathname,
+                        search: params.toString(),
+                      });
+                    }}
+                  >
                     Refresh
                   </Button>
                   {canEdit && !current.cancelled && pending(current) && (

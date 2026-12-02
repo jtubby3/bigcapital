@@ -765,3 +765,151 @@ describe('Bigcapital template layouts', () => {
     review([one, tail]);
   });
 });
+
+describe('printed packing-slip recipient blocks', () => {
+  const printed = (
+    options: {
+      wrongCustomer?: boolean;
+      reference?: boolean;
+      uncertainAddress?: boolean;
+    } = {},
+  ): ScanPage => ({
+    page: 3,
+    lines: [
+      ['Packing Slip', 0.08, 0.174, 0.99],
+      ['BILL TO', 0.085, 0.215, 0.99],
+      ['SHIP TO', 0.348, 0.213, 0.99],
+      [
+        options.reference ? 'PO: PO-82719' : 'INVOICE # 3277',
+        0.664,
+        0.213,
+        0.99,
+      ],
+      ['Mr. Alex Smith', 0.085, 0.235, 0.98],
+      ['Mr. Alex Smith', 0.345, 0.233, 0.98],
+      [
+        options.wrongCustomer ? 'Ocean Bakery' : 'Orchard Market',
+        0.085,
+        0.25,
+        0.98,
+      ],
+      ['Orchard Market', 0.35, 0.248, 0.98],
+      ['18 Apple Road', 0.345, 0.265, options.uncertainAddress ? 0.44 : 0.98],
+      ['Albany NY 12201 USA', 0.345, 0.282, 0.98],
+      ['DESCRIPTION', 0.373, 0.429, 0.98],
+      ['QTY', 0.872, 0.429, 0.98],
+      ['APL-RED 6 case', 0.088, 0.453, 0.98],
+    ].map(([text, x, y, confidence]) => ({
+      text: String(text),
+      x: Number(x),
+      y: Number(y),
+      confidence: Number(confidence),
+      width: 0.17,
+      height: 0.014,
+    })),
+  });
+  const target = invoice({
+    invoiceNo: '3277',
+    shippingAddress: '18 Apple Road Albany NY 12201 USA',
+  });
+
+  test('reads the account below the named contact in both columns', () => {
+    expect(matchSlip([printed()], [target]).route).toBe('invoice-number');
+  });
+  test('uses the same recipient extraction for a fully corroborated secondary reference', () => {
+    expect(matchSlip([printed({ reference: true })], [target]).route).toBe(
+      'reference',
+    );
+  });
+  test('does not treat a different billed account as the contact', () => {
+    expect(
+      matchSlip([printed({ wrongCustomer: true })], [target]).verified,
+    ).toBe(false);
+  });
+  test('recognizes company evidence even when an address detail cannot be read', () => {
+    const result = matchSlip([printed({ uncertainAddress: true })], [target]);
+    expect(result.candidates[0].reasons).toContain(
+      'Customer matched: Orchard Market.',
+    );
+    expect(result.verified).toBe(false);
+  });
+  test('shows a readable but low-confidence invoice number ahead of unrelated candidates for review', () => {
+    const p = printed();
+    p.lines.find((line) => line.text === 'INVOICE # 3277').confidence = 0.72;
+    const alternatives = Array.from({ length: 12 }, (_, i) =>
+      invoice({
+        id: i + 10,
+        customerId: i + 10,
+        invoiceNo: String(i + 100),
+        customerName: 'Other Customer ' + i,
+        shippingAddress: '',
+        entries: [],
+      }),
+    );
+    const result = matchSlip([p], [...alternatives, { ...target, id: 100 }]);
+    expect(result.verified).toBe(false);
+    expect(result.candidates[0].invoiceNo).toBe('3277');
+  });
+  test('compares the printed item and quantity columns without inventing units', () => {
+    const p = printed({ reference: true });
+    p.lines = p.lines.filter((line) => line.text !== 'APL-RED 6 case');
+    p.lines.push(
+      {
+        text: 'APL-RED',
+        x: 0.08,
+        y: 0.46,
+        width: 0.1,
+        height: 0.015,
+        confidence: 0.99,
+      },
+      {
+        text: 'Printed product description',
+        x: 0.37,
+        y: 0.46,
+        width: 0.25,
+        height: 0.015,
+        confidence: 0.99,
+      },
+      {
+        text: '12',
+        x: 0.88,
+        y: 0.46,
+        width: 0.02,
+        height: 0.015,
+        confidence: 0.99,
+      },
+    );
+    const result = matchSlip([p], [target]);
+    expect(result.verified).toBe(false);
+    expect(result.candidates[0].reasons.join(' ')).toContain(
+      'Printed item and quantity matched',
+    );
+    p.lines[p.lines.length - 1].text = '12 case';
+    expect(matchSlip([p], [target]).route).toBe('reference');
+  });
+
+  test('accepts an exact invoice when both recipient blocks and the whole delivery address agree', () => {
+    const p = printed();
+    p.lines.find((line) => line.text === 'SHIP TO').confidence = 0.895;
+    p.lines.find((line) => line.x === 0.085 && line.y === 0.25).confidence =
+      0.898;
+    p.lines.find((line) => line.text === '18 Apple Road').confidence = 0.863;
+    expect(matchSlip([p], [target]).route).toBe('invoice-number');
+
+    const noNumber = {
+      ...p,
+      lines: p.lines.map((line) => ({
+        ...line,
+        text: line.text === 'INVOICE # 3277' ? 'PO: PO-82719' : line.text,
+      })),
+    };
+    expect(matchSlip([noNumber], [target]).verified).toBe(false);
+
+    const street = p.lines.find((line) => line.text === '18 Apple Road');
+    street.text = '19 Apple Road';
+    expect(matchSlip([p], [target]).verified).toBe(false);
+    street.text = '18 Apple Road';
+    street.confidence = 0.82;
+    expect(matchSlip([p], [target]).verified).toBe(false);
+  });
+});
