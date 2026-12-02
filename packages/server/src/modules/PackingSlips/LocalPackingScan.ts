@@ -18,7 +18,12 @@ import { tmpdir, release } from 'os';
 import { join, resolve } from 'path';
 import { promisify } from 'util';
 import { isStagingEnvironment } from '@/common/config/deployment-environment';
-import { PaddleHeaderRead, PaddleRegion, ScanPage } from './packingSlip.types';
+import {
+  PaddleHeaderRead,
+  PaddleRegion,
+  ScanPage,
+  ScanPageProgress,
+} from './packingSlip.types';
 
 const MAX_BYTES = 25 * 1024 * 1024;
 const CALL_MS = 180000;
@@ -211,7 +216,10 @@ export class LocalPackingScan {
   async scan(
     input: Buffer,
     mime: string,
-    options: { preferTextLayer?: boolean } = {},
+    options: {
+      preferTextLayer?: boolean;
+      onProgress?: (progress: ScanPageProgress) => Promise<void> | void;
+    } = {},
   ): Promise<PageWithText[]> {
     const deadline = Date.now() + FILE_MS;
     return this.withInput(input, mime, async (binary, file) => {
@@ -223,8 +231,10 @@ export class LocalPackingScan {
         meta.pageCount > 200
       )
         throw new Error('Invalid page count (maximum 200).');
+      const totalPages = meta.pageCount;
+      await options.onProgress?.({ scannedPages: 0, totalPages });
       const pages: PageWithText[] = [];
-      for (let page = 1; page <= meta.pageCount; page++) {
+      for (let page = 1; page <= totalPages; page++) {
         const remaining = deadline - Date.now();
         if (remaining <= 0)
           throw new Error('Local scanning exceeded the 18-minute file limit.');
@@ -252,6 +262,7 @@ export class LocalPackingScan {
           if (textPage?.lines.length) result.textLines = textPage.lines;
         }
         pages.push(result);
+        await options.onProgress?.({ scannedPages: page, totalPages });
       }
       return pages;
     });

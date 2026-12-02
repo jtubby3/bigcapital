@@ -54,6 +54,30 @@ function ScanSummary({ slips }: { slips: PackingSlip[] }) {
   );
 }
 
+function ScanFileProgress({ file }: { file: ScanFile }) {
+  const progress = file.progress;
+  const reading = progress && progress.scannedPages < progress.totalPages;
+  const detail = progress
+    ? `${progress.scannedPages} of ${progress.totalPages} pages scanned.${
+        reading ? '' : ' Matching invoices…'
+      }`
+    : file.status === 'queued'
+      ? 'Waiting to scan…'
+      : 'Preparing scan…';
+
+  return (
+    <div className={styles.scanProgress}>
+      <div role="status">{detail}</div>
+      <progress
+        aria-label={`Scan progress for ${file.name}`}
+        aria-valuetext={detail}
+        max={progress?.totalPages}
+        value={reading ? progress.scannedPages : undefined}
+      />
+    </div>
+  );
+}
+
 function invoiceMatchLabel(slip: PackingSlip) {
   if (slip.invoiceNo) return `${slip.invoiceNo} · ${slip.customerName || ''}`;
   if (!slip.scanOutcome) return 'No confirmed invoice';
@@ -455,6 +479,10 @@ export function PackingSlipsPage() {
                         )}
                     </div>
                   </div>
+                  {!current.cancelled &&
+                    ['queued', 'processing'].includes(file.status) && (
+                      <ScanFileProgress file={file} />
+                    )}
                   {file.error && (
                     <Callout intent={Intent.DANGER}>{file.error}</Callout>
                   )}

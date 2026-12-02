@@ -26,6 +26,8 @@ export class PackingSlipsProcessor extends WorkerHost {
   ) {
     this.cls.set('organizationId', job.data.organizationId);
     this.cls.set('userId', job.data.userId);
-    await this.slips.processFile(job.data.fileId, job.data.attempt);
+    await this.slips.processFile(job.data.fileId, job.data.attempt, (progress) =>
+      job.updateProgress({ ...progress }).catch(() => undefined),
+    );
   }
 }

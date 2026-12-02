@@ -10,6 +10,10 @@ export interface ScanPage {
   page: number;
   lines: RecognizedLine[];
 }
+export interface ScanPageProgress {
+  scannedPages: number;
+  totalPages: number;
+}
 export interface InvoiceCandidate {
   id: number;
   invoiceNo: string;

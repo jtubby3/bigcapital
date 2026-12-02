@@ -36,6 +36,7 @@ import {
   PaddleRegion,
   PackingSlipSelection,
   ScanPage,
+  ScanPageProgress,
   SlipProposal,
 } from './packingSlip.types';
 import {
@@ -272,13 +273,23 @@ export class PackingSlipsService {
     }
     return {
       ...batch,
-      files: files.map(({ id, name, status, error, pageCount }) => ({
-        id,
-        name,
-        status,
-        error,
-        pageCount,
-      })),
+      files: await Promise.all(
+        files.map(async (file) => {
+          const { id, name, status, error, pageCount } = file;
+          const progress =
+            status === 'processing' && !batch.cancelled
+              ? await this.scanProgress(file)
+              : undefined;
+          return {
+            id,
+            name,
+            status,
+            error,
+            pageCount,
+            ...(progress && { progress }),
+          };
+        }),
+      ),
       slips: await Promise.all(
         slips.map(async (raw) => {
           const slip = unpack(raw),
@@ -464,6 +475,21 @@ export class PackingSlipsService {
   private jobId(organizationId: string, file: any) {
     return `packing-${hash(organizationId)}-${file.id}-${file.attempt}`;
   }
+  private async scanProgress(file: { id: number; attempt: number }) {
+    const job = await this.queue
+      .getJob(this.jobId(this.cls.get<string>('organizationId'), file))
+      .catch(() => undefined);
+    const progress = job?.progress as Partial<ScanPageProgress> | undefined;
+    const { scannedPages, totalPages } = progress || {};
+    if (
+      Number.isInteger(scannedPages) &&
+      Number.isInteger(totalPages) &&
+      totalPages > 0 &&
+      scannedPages >= 0 &&
+      scannedPages <= totalPages
+    )
+      return { scannedPages, totalPages };
+  }
   private async enqueue(fileId: number) {
     const file = await this.file(fileId),
       organizationId = this.cls.get<string>('organizationId');
@@ -543,7 +569,11 @@ export class PackingSlipsService {
     });
     return { status: 'cancelled' };
   }
-  async processFile(fileId: number, attempt?: number) {
+  async processFile(
+    fileId: number,
+    attempt?: number,
+    onProgress?: (progress: ScanPageProgress) => Promise<void>,
+  ) {
     const deadline = Date.now() + 20 * 60 * 1000;
     const file = await this.file(fileId);
     if (
@@ -562,9 +592,17 @@ export class PackingSlipsService {
       await this.db()(FILE)
         .where(expected)
         .update({ status: 'processing', error: null });
-      const source = await this.read(file.key),
-        pages: ScanPage[] =
-          file.pageData || (await this.native.scan(source, file.mime));
+      await onProgress?.({ scannedPages: 0, totalPages: 0 });
+      const source = await this.read(file.key);
+      const pages: ScanPage[] =
+        file.pageData ||
+        (await this.native.scan(source, file.mime, { onProgress }));
+      if (file.pageData) {
+        await onProgress?.({
+          scannedPages: pages.length,
+          totalPages: pages.length,
+        });
+      }
       if (!pages.length || pages.length > 200)
         throw new BadRequestException(
           'Each file must contain between 1 and 200 pages.',

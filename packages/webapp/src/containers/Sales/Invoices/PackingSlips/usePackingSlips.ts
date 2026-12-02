@@ -49,6 +49,7 @@ export interface ScanFile {
     | 'duplicate';
   error?: string;
   pageCount?: number;
+  progress?: { scannedPages: number; totalPages: number };
 }
 export interface BatchSummary {
   id: number;

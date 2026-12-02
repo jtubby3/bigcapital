@@ -277,6 +277,37 @@ describe('saved scan recovery', () => {
   });
 });
 
+describe('scan progress', () => {
+  it('includes progress only for files currently processing', async () => {
+    const { service } = fixture();
+    const progress = { scannedPages: 2, totalPages: 5 };
+    const getJob = jest.fn().mockResolvedValue({ progress });
+    const files = [
+      { id: 2, name: 'Active.pdf', status: 'processing', attempt: 3 },
+      { id: 3, name: 'Failed.pdf', status: 'failed', attempt: 0 },
+    ];
+    Object.assign(service, {
+      batch: async () => ({ id: 4, cancelled: false }),
+      cls: { get: () => 'tenant' },
+      queue: { getJob },
+      db: () => (table: string) => ({
+        where: () => ({
+          orderBy: async () => table === 'packing_scan_files' ? files : [],
+        }),
+      }),
+    });
+
+    const result = await service.getBatch(4);
+    expect(result.files).toMatchObject([
+      { id: 2, progress },
+      { id: 3 },
+    ]);
+    expect(result.files[1]).not.toHaveProperty('progress');
+    expect(getJob).toHaveBeenCalledTimes(1);
+    expect(getJob.mock.calls[0][0]).toMatch(/^packing-[a-f0-9]{64}-2-3$/);
+  });
+});
+
 describe('rechecking a finished batch', () => {
   it('reassesses only pending matches without writing or detaching', async () => {
     const { service, slip } = fixture();

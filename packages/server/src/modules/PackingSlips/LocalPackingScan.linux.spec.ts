@@ -34,6 +34,35 @@ describe('LocalPackingScan Linux interpreter', () => {
     });
   });
 
+  it('reports the discovered page count and every completed OCR page', async () => {
+    const helper = join(dir, 'scanner.py');
+    await writeFile(
+      helper,
+      [
+        'import json, sys',
+        'if sys.argv[1] == "info":',
+        '    print(json.dumps({"pageCount": 3}))',
+        'else:',
+        '    print(json.dumps({"page": int(sys.argv[4]), "lines": []}))',
+      ].join('\n'),
+      { mode: 0o600 },
+    );
+    const scanner = new LocalPackingScan();
+    jest.spyOn(scanner as any, 'helper').mockResolvedValue(helper);
+    const onProgress = jest.fn();
+
+    await scanner.scan(Buffer.from('%PDF-example'), 'application/pdf', {
+      onProgress,
+    });
+
+    expect(onProgress.mock.calls.map(([progress]) => progress)).toEqual([
+      { scannedPages: 0, totalPages: 3 },
+      { scannedPages: 1, totalPages: 3 },
+      { scannedPages: 2, totalPages: 3 },
+      { scannedPages: 3, totalPages: 3 },
+    ]);
+  });
+
   it('reports missing Linux tools without exposing helper paths', async () => {
     const scanner = new LocalPackingScan();
     jest
