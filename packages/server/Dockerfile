@@ -39,7 +39,7 @@ RUN groupadd --gid 1001 nodejs && \
     useradd --uid 1001 --gid nodejs --create-home nodejs && \
     apt-get update -qq && \
     apt-get install -y --no-install-recommends \
-      ca-certificates fonts-dejavu-core libgl1 libglib2.0-0 libgomp1 libstdc++6 \
+      ca-certificates fonts-dejavu-core libglib2.0-0 libgomp1 libstdc++6 \
       poppler-utils python3-venv tesseract-ocr tesseract-ocr-eng && \
     rm -rf /var/lib/apt/lists/*
 
@@ -50,9 +50,15 @@ ENV PACKING_PADDLE_OCR=true \
     OMP_NUM_THREADS=2
 
 # PaddleX 3.3.13 honors the opt-out of model-host probes during import.
+# Keep PaddleX's dependency checks and recognize the matching headless OpenCV wheel.
 RUN python3 -m venv /opt/packing-paddle/venv && \
-    /opt/packing-paddle/venv/bin/python -m pip install --no-cache-dir \
-      paddlepaddle==3.2.2 paddleocr==3.3.3 paddlex==3.3.13
+    /opt/packing-paddle/venv/bin/python -m pip install --no-cache-dir --no-compile \
+      paddlepaddle==3.2.2 paddleocr==3.3.3 paddlex==3.3.13 && \
+    /opt/packing-paddle/venv/bin/python -m pip uninstall -y opencv-contrib-python && \
+    /opt/packing-paddle/venv/bin/python -m pip install --no-cache-dir --no-compile \
+      opencv-contrib-python-headless==4.10.0.84 && \
+    sed -i 's/importlib.metadata.version(dep)/importlib.metadata.version("opencv-contrib-python-headless" if dep == "opencv-contrib-python" else dep)/' \
+      /opt/packing-paddle/venv/lib/python3.11/site-packages/paddlex/utils/deps.py
 
 WORKDIR /app
 COPY --from=builder /app/packages/server/dist/modules/PackingSlips/native/packing_scan_linux.py \
