@@ -252,8 +252,8 @@ export function PackingSlipsPage() {
         )}
       </header>
       <Callout className={styles.notice}>
-        Uploading scans matches documents to invoices. Send customer emails
-        separately from each invoice.
+        Confirm each match before its packing slip is attached. Send customer
+        emails separately from each invoice.
       </Callout>
       {health.isLoading && <p>Checking local scanner…</p>}
       {(health.isError || health.data?.available === false) && (
@@ -494,7 +494,6 @@ export function PackingSlipsPage() {
                     .filter((slip) => slip.fileId === file.id)
                     .map((slip) => {
                       const match =
-                        canEdit &&
                         !current.scanOnly &&
                         !current.cancelled &&
                         file.status === 'ready' &&
@@ -527,7 +526,7 @@ export function PackingSlipsPage() {
                                     ? `Attached to invoice #${slip.invoiceNo}`
                                     : 'Confirmed'
                                   : match
-                                    ? 'Ready to attach'
+                                    ? 'Matched · confirm to attach'
                                     : ['review', 'stale'].includes(slip.status)
                                       ? 'Needs review'
                                       : slip.status}
@@ -544,7 +543,7 @@ export function PackingSlipsPage() {
                             <Button onClick={() => setPreview(slip)}>
                               Preview PDF
                             </Button>
-                            {match && (
+                            {match && canEdit && (
                               <Button
                                 intent={Intent.PRIMARY}
                                 disabled={busy}
@@ -573,7 +572,9 @@ export function PackingSlipsPage() {
                               </Link>
                             )}
                             <Button
-                              intent={match ? Intent.NONE : Intent.PRIMARY}
+                              intent={
+                                match && canEdit ? Intent.NONE : Intent.PRIMARY
+                              }
                               disabled={busy}
                               onClick={() => setReview(slip)}
                             >

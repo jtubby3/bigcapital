@@ -648,68 +648,33 @@ export class PackingSlipsService {
         pages.length,
       );
       await this.db().transaction(async (trx) => {
+        const currentBatch = await this.batch(file.batchId, trx, true);
         const active = await this.file(fileId, trx, true);
         if (active.attempt !== file.attempt)
           throw new ConflictException('Scan attempt superseded.');
         const existing = await trx(SLIP).where({ fileId }).first();
-        if (existing) return;
-        for (const proposal of proposals)
-          await trx(SLIP).insert({
-            batchId: file.batchId,
-            fileId,
-            pages: JSON.stringify(proposal.pages),
-            evidence: JSON.stringify(proposal.result),
-            identityHash: hash(
-              `${file.contentHash}:${proposal.pages.join(',')}`,
-            ),
-            status: 'review',
+        if (!existing) {
+          for (const proposal of proposals)
+            await trx(SLIP).insert({
+              batchId: file.batchId,
+              fileId,
+              pages: JSON.stringify(proposal.pages),
+              evidence: JSON.stringify(proposal.result),
+              identityHash: hash(
+                `${file.contentHash}:${proposal.pages.join(',')}`,
+              ),
+              status: 'review',
+            });
+        }
+        await trx(FILE)
+          .where(expected)
+          .update({
+            status: currentBatch.cancelled ? 'cancelled' : 'ready',
+            error: currentBatch.cancelled
+              ? 'Batch cancelled. Review unfinished slips separately.'
+              : null,
           });
       });
-      const slips = batch.scanOnly
-        ? []
-        : await this.db()(SLIP)
-            .where({ fileId, status: 'review', superseded: false })
-            .orderBy('id');
-      for (const raw of slips) {
-        if (Date.now() > deadline)
-          throw new BadRequestException(
-            'Scan processing time limit reached. Retry continues the unfinished slips.',
-          );
-        if ((await this.batch(file.batchId)).cancelled) {
-          await this.db()(FILE).where(expected).update({
-            status: 'cancelled',
-            error: 'Batch cancelled. Review unfinished slips separately.',
-          });
-          return;
-        }
-        if ((await this.file(fileId)).attempt !== file.attempt) return;
-        const slip = unpack(raw);
-        if (
-          slip.version === 1 &&
-          !slip.confirmedBy &&
-          matchOutcome(slip.evidence) === 'automatic'
-        )
-          try {
-            await this.confirm(
-              slip.id,
-              slip.evidence.invoiceId,
-              slip.version,
-              false,
-              undefined,
-              file.attempt,
-            );
-          } catch (error) {
-            await this.db()(SLIP)
-              .where({ id: slip.id, version: slip.version, status: 'review' })
-              .update({
-                error:
-                  'Automatic attachment could not be completed. Review this slip.',
-              });
-          }
-      }
-      await this.db()(FILE)
-        .where(expected)
-        .update({ status: 'ready', error: null });
     } catch (error) {
       await this.db()(FILE)
         .where(expected)
@@ -849,15 +814,13 @@ export class PackingSlipsService {
     return true;
   }
   async attachMatch(id: number, invoiceId: number, version: number) {
-    return this.confirm(id, invoiceId, version, false, undefined, undefined, true);
+    return this.confirm(id, invoiceId, version, undefined, true);
   }
   async confirm(
     id: number,
     invoiceId: number,
     version: number,
-    manual = true,
     expectedFingerprint?: string,
-    expectedAttempt?: number,
     fromMatchedRow = false,
   ) {
     await this.access(true);
@@ -892,12 +855,6 @@ export class PackingSlipsService {
     try {
       return await this.db().transaction(async (trx) => {
         const lockedFile = await this.file(file.id, trx, true);
-        if (
-          !manual &&
-          expectedAttempt !== undefined &&
-          lockedFile.attempt !== expectedAttempt
-        )
-          throw new ConflictException('Scan attempt superseded.');
         const slip = await this.slip(id, trx, true);
         requireVersion(slip.version, version);
         await this.access(true, !!slip.documentId);
@@ -912,14 +869,17 @@ export class PackingSlipsService {
         if (!candidateRow)
           throw new NotFoundException('Invoice no longer exists.');
         const invoice = await this.loadInvoice(invoiceId, trx);
-        const invoices = manual
-          ? [invoice].filter(Boolean)
-          : await this.loadInvoices(trx);
+        const invoices = fromMatchedRow
+          ? await this.loadInvoices(trx)
+          : [invoice].filter(Boolean);
         if (!invoices)
           throw new ConflictException(
             'Automatic verification is unavailable. Review this slip manually.',
           );
-        if (manual && expectedFingerprint !== invoiceFingerprint(invoice))
+        if (
+          !fromMatchedRow &&
+          expectedFingerprint !== invoiceFingerprint(invoice)
+        )
           throw new ConflictException(
             'Invoice details changed. Reload the candidate before confirming.',
           );
@@ -928,16 +888,19 @@ export class PackingSlipsService {
             'Choose a saved, finalized invoice. Draft invoices cannot receive packing slips.',
           );
         const evidence = matchSlip(
-          (file.pageData as ScanPage[]).filter((p) =>
+          (lockedFile.pageData as ScanPage[]).filter((p) =>
             slip.pages.includes(p.page),
           ),
           invoices,
         );
-        if (!manual && (!evidence.verified || evidence.invoiceId !== invoiceId))
+        if (
+          fromMatchedRow &&
+          (!evidence.verified || evidence.invoiceId !== invoiceId)
+        )
           throw new ConflictException(
             'Invoice verification changed. Review this slip.',
           );
-        if (!manual && (await this.batch(file.batchId, trx)).cancelled)
+        if (fromMatchedRow && (await this.batch(file.batchId, trx)).cancelled)
           throw new ConflictException('Batch cancelled.');
         const duplicate = await trx(SLIP)
           .where({ activeKey: slip.identityHash })
@@ -987,9 +950,9 @@ export class PackingSlipsService {
             version: slip.version + 1,
             evidence: JSON.stringify({
               ...evidence,
-              manualConfirmation: manual || fromMatchedRow,
+              manualConfirmation: true,
             }),
-            confirmedBy: manual || fromMatchedRow ? 'manual' : 'automatic',
+            confirmedBy: 'manual',
             userId: this.cls.get('userId'),
             error: null,
           });

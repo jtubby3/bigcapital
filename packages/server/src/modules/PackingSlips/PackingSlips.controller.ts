@@ -129,7 +129,6 @@ export class PackingSlipsController {
       id,
       body.invoiceId,
       body.version,
-      true,
       body.invoiceFingerprint,
     );
   }
