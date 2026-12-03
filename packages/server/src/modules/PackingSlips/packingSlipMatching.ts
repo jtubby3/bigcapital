@@ -627,6 +627,9 @@ function assess(
     corroborated.size > 0;
   const readableAddressConflict = e.addresses.some((field) => {
     if (corroborated.has(field)) return false;
+    // A borderline block label cannot hide a clearly read conflicting value.
+    // This is a veto only; positive corroboration keeps its existing thresholds.
+    if (field.label.confidence < REPEATED_LABEL_CONFIDENCE) return false;
     const account = recipient(field);
     const accountAddress = destination([account], name);
     if (
@@ -640,8 +643,14 @@ function assess(
       return true;
     if (!address) return false;
     return field.parts.some((part, index) => {
-      if (field.partConfidences[index] < CONFIDENCE) return false;
+      if (field.valueConfidences[index] < CONFIDENCE) return false;
       const value = destination([part], name);
+      if (
+        field.label.confidence < CONFIDENCE &&
+        !billingAddressLine.test(value) &&
+        !postalAddressLine.test(value)
+      )
+        return false;
       if (
         !value ||
         attentionLine.test(value) ||
@@ -1049,37 +1058,17 @@ function match(
       return review(
         'Printed details conflict with the invoice; fallback is blocked. Review before attaching.',
       );
-    if (a.invoice.eligible && a.customerNameMatch)
-      return accept(a, 'invoice-number', [
-        'Exact invoice number and customer name matched; no readable details conflict.',
-      ]);
-    if (
-      independentlyRead?.get(pages[0].page) === a.invoice.id &&
-      pages.length === 1 &&
-      a.invoice.eligible &&
-      !a.blockingConflict &&
-      (invoiceDate?.matched || a.itemSupport)
-    ) {
-      return accept(a, 'invoice-number', [
-        'Both local OCR readers agreed on the exact invoice number.',
-        invoiceDate?.matched
-          ? 'The printed invoice date matched.'
-          : 'A shipped item and quantity agreed with the invoice.',
-        ...(a.conflict || !(a.customer && a.address)
-          ? ['Bill To or Ship To details differ or could not be verified.']
-          : []),
-      ]);
-    }
-    if (
-      !a.invoice.eligible ||
-      a.conflict ||
-      (independentlyRead && a.blockingConflict) ||
-      !(a.customer || a.address)
-    )
+    if (!a.invoice.eligible)
       return review(
-        'Printed number resolves to an invoice but corroboration is missing/conflicting or the invoice is ineligible; fallback is blocked.',
+        'Printed invoice number resolves to an ineligible invoice; review before attaching.',
       );
-    return accept(a, 'invoice-number');
+    return accept(a, 'invoice-number', [
+      'Exact invoice number matched a unique invoice; no readable details conflict.',
+      ...(a.customerNameMatch ? ['Customer name also matched.'] : []),
+      ...(independentlyRead?.get(pages[0].page) === a.invoice.id
+        ? ['Both local OCR readers agreed on the exact invoice number.']
+        : []),
+    ]);
   }
   reasons.push(
     allNumbers.length

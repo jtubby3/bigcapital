@@ -220,10 +220,55 @@ describe('exact invoice number and customer name', () => {
     scan.lines.push({ ...scan.lines[0], text, y: 0.7 });
     review([scan], [invoice({ trackingNo: 'TRACK-82719' })]);
   });
-  test('still requires a confident customer name when optional corroboration is absent', () => {
+  test('does not require a confident customer name when the invoice number matches', () => {
     const scan = primary();
     scan.lines[2].confidence = 0.4;
+    expect(matchSlip([scan], [invoice()]).verified).toBe(true);
+  });
+});
+
+describe('invoice number is the primary identity', () => {
+  test('matches a unique exact invoice number without any customer or address', () => {
+    expect(
+      matchSlip(
+        [page(['PACKING SLIP', 'Invoice No: INV-00017/A'])],
+        [invoice()],
+      ),
+    ).toMatchObject({ verified: true, invoiceId: 1, route: 'invoice-number' });
+  });
+  test('an uncertain customer reading does not block a confident invoice number', () => {
+    const scan = primary();
+    scan.lines[2].confidence = 0.4;
+    expect(matchSlip([scan], [invoice()])).toMatchObject({
+      verified: true,
+      invoiceId: 1,
+    });
+  });
+  test('still requires a confidently read invoice number when the customer is readable', () => {
+    const scan = primary();
+    scan.lines[1].confidence = 0.4;
     review([scan]);
+  });
+  test('customer name alone does not choose among that customer’s invoices', () => {
+    review(
+      [page(['PACKING SLIP', 'Customer: Orchard Market'])],
+      [invoice(), invoice({ id: 2, invoiceNo: 'INV-00018/A' })],
+    );
+  });
+  test('groups complete numbered continuation pages without a customer name', () => {
+    const pages = [
+      page(['PACKING SLIP', 'Invoice No: INV-00017/A', 'Page 1 of 2']),
+      page(
+        ['PACKING SLIP CONTINUED', 'Invoice No: INV-00017/A', 'Page 2 of 2'],
+        2,
+      ),
+    ];
+    expect(analyzePages(pages, [invoice()])).toMatchObject([
+      {
+        pages: [1, 2],
+        result: { verified: true, invoiceId: 1, route: 'invoice-number' },
+      },
+    ]);
   });
 });
 
@@ -250,8 +295,7 @@ describe('packing slip identity', () => {
       [invoice(), invoice({ id: 2, invoiceNo: 'inv-00017/a' })],
     );
   });
-  test('requires customer corroboration and rejects drafts', () => {
-    review([page(['PACKING SLIP', 'Invoice No: INV-00017/A'])]);
+  test('rejects draft invoices', () => {
     review([primary()], [invoice({ eligible: false })]);
   });
   test('recognizes invoice value in aligned next row without taking another column', () => {
@@ -312,24 +356,26 @@ describe('packing slip identity', () => {
       ).verified,
     ).toBe(true);
   });
-  test('a shared address alone cannot corroborate identity', () => {
+  test('a shared address does not block a unique invoice number', () => {
     const p = page([
       'PACKING SLIP',
       'Invoice No: INV-00017/A',
       'Ship to: 18 Apple Road Albany NY 12201',
     ]);
-    review(
-      [p],
-      [
-        invoice(),
-        invoice({
-          id: 2,
-          customerId: 20,
-          invoiceNo: 'INV-222',
-          customerName: 'Ocean Bakery',
-        }),
-      ],
-    );
+    expect(
+      matchSlip(
+        [p],
+        [
+          invoice(),
+          invoice({
+            id: 2,
+            customerId: 20,
+            invoiceNo: 'INV-222',
+            customerName: 'Ocean Bakery',
+          }),
+        ],
+      ),
+    ).toMatchObject({ verified: true, invoiceId: 1 });
   });
   test('low confidence identity does not authorize linking', () => {
     review([
@@ -1061,10 +1107,11 @@ describe('printed packing-slip recipient blocks', () => {
 
     const street = p.lines.find((line) => line.text === '18 Apple Road');
     street.text = '19 Apple Road';
+    street.confidence = 0.99;
     expect(matchSlip([p], [target]).verified).toBe(false);
     street.text = '18 Apple Road';
     street.confidence = 0.82;
-    expect(matchSlip([p], [target]).verified).toBe(false);
+    expect(matchSlip([p], [target]).verified).toBe(true);
   });
 });
 
@@ -1124,14 +1171,14 @@ describe('corroboration from side-by-side printed addresses', () => {
     review([page], [target]);
   });
 
-  test('keeps conflicting or unreadable recipient details in review', () => {
+  test('allows unreadable recipient details but reviews clear conflicts', () => {
     const page = mirrored();
     const city = page.lines.find(
       (line) => line.x === 0.37 && line.text.includes('12201'),
     );
     city.text = 'Albany NY 12201 U<.A';
     city.confidence = 0.036;
-    review([page], [target]);
+    expect(matchSlip([page], [target]).verified).toBe(true);
     city.text = 'Albany NY 12202 USA';
     city.confidence = 0.92;
     review([page], [target]);
