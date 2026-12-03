@@ -1,4 +1,6 @@
 .page {
+  box-sizing: border-box;
+  width: 100%;
   padding: clamp(12px, 3vw, 28px);
   margin: 0 auto;
   max-width: 1550px;
