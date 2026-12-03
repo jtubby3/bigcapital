@@ -605,6 +605,33 @@ it('rechecks a pending page with PaddleOCR without writing or revisiting a confi
 });
 
 describe('fresh scan batches', () => {
+  it('reports an existing attachment separately from its prepared match', async () => {
+    const { service } = fixture();
+    const existingAttachment = { invoiceId: 1, invoiceNo: '0001' };
+    const pending = {
+      id: 70, fileId: 21, status: 'review', version: 1, pages: '[1]',
+      identityHash: 'same-pages',
+    };
+    Object.assign(service, {
+      batch: async () => ({ id: 17, scanOnly: false }),
+      confirmationBatch: async () => ({ scanBatchId: 16 }),
+      linkedMatches: async () => new Map([['same-pages', existingAttachment]]),
+      db: () => (table: string) => ({
+        where: () => ({
+          orderBy: async () => table === 'packing_scan_files'
+            ? [{ id: 21, status: 'ready' }]
+            : [pending],
+        }),
+      }),
+    });
+
+    const result = await service.getBatch(17);
+    expect(result.slips[0]).toMatchObject({
+      status: 'review', existingAttachment,
+    });
+    expect(pending.status).toBe('review');
+  });
+
   it('prepares a separate batch from saved matches and reuses it on retry', async () => {
     const { service } = fixture();
     const source = { id: 16, scanOnly: true, cancelled: false };

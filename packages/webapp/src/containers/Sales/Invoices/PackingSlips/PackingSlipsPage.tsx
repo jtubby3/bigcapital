@@ -328,9 +328,7 @@ export function PackingSlipsPage() {
               <>
                 <p>Scan only. This batch checks invoice matches.</p>
                 {confirmationBatchId ? (
-                  <Button
-                    onClick={() => selectBatch(confirmationBatchId)}
-                  >
+                  <Button onClick={() => selectBatch(confirmationBatchId)}>
                     Open confirmation batch
                   </Button>
                 ) : (
@@ -533,7 +531,19 @@ export function PackingSlipsPage() {
                   {current.slips
                     .filter((slip) => slip.fileId === file.id)
                     .map((slip) => {
+                      const existing = slip.existingAttachment;
+                      const attached =
+                        existing ??
+                        (slip.status === 'attached' &&
+                        slip.invoiceId &&
+                        slip.invoiceNo
+                          ? {
+                              invoiceId: slip.invoiceId,
+                              invoiceNo: slip.invoiceNo,
+                            }
+                          : undefined);
                       const match =
+                        !attached &&
                         !current.scanOnly &&
                         !current.cancelled &&
                         file.status === 'ready' &&
@@ -541,16 +551,13 @@ export function PackingSlipsPage() {
                         !slip.invoiceId &&
                         !slip.evidence?.paddleSuggestion &&
                         verifiedInvoiceMatch(slip);
-                      const attached =
-                        slip.status === 'attached' &&
-                        slip.invoiceId &&
-                        slip.invoiceNo;
                       return (
                         <div className={styles.slip} key={slip.id}>
                           <div>
                             <strong>Pages {slip.pages.join(', ')}</strong>{' '}
                             <Tag
                               intent={
+                                attached ||
                                 slip.status === 'attached' ||
                                 slip.scanOutcome === 'automatic'
                                   ? Intent.SUCCESS
@@ -559,20 +566,26 @@ export function PackingSlipsPage() {
                                     : Intent.NONE
                               }
                             >
-                              {slip.scanOutcome
-                                ? outcomeText[slip.scanOutcome]
-                                : slip.status === 'attached'
-                                  ? attached
-                                    ? `Attached to invoice #${slip.invoiceNo}`
-                                    : 'Confirmed'
+                              {attached
+                                ? `${existing ? 'Already attached' : 'Attached'} to invoice #${attached.invoiceNo}`
+                                : slip.scanOutcome
+                                  ? outcomeText[slip.scanOutcome]
                                   : match
                                     ? 'Matched · confirm to attach'
-                                    : ['review', 'stale'].includes(slip.status)
-                                      ? 'Needs review'
-                                      : slip.status}
+                                    : slip.status === 'attached'
+                                      ? 'Confirmed'
+                                      : ['review', 'stale'].includes(
+                                            slip.status,
+                                          )
+                                        ? 'Needs review'
+                                        : slip.status}
                             </Tag>
-                            <p>{invoiceMatchLabel(slip)}</p>
-                            <Evidence slip={slip} />
+                            {!existing && (
+                              <>
+                                <p>{invoiceMatchLabel(slip)}</p>
+                                <Evidence slip={slip} />
+                              </>
+                            )}
                             {slip.error && (
                               <Callout intent={Intent.WARNING}>
                                 {slip.error}
@@ -607,19 +620,23 @@ export function PackingSlipsPage() {
                               </Button>
                             )}
                             {attached && (
-                              <Link to={`/invoices/${slip.invoiceId}/edit`}>
+                              <Link to={`/invoices/${attached.invoiceId}/edit`}>
                                 Open invoice
                               </Link>
                             )}
-                            <Button
-                              intent={
-                                match && canEdit ? Intent.NONE : Intent.PRIMARY
-                              }
-                              disabled={busy}
-                              onClick={() => setReview(slip)}
-                            >
-                              Review invoice
-                            </Button>
+                            {!existing && (
+                              <Button
+                                intent={
+                                  match && canEdit
+                                    ? Intent.NONE
+                                    : Intent.PRIMARY
+                                }
+                                disabled={busy}
+                                onClick={() => setReview(slip)}
+                              >
+                                Review invoice
+                              </Button>
+                            )}
                             {!current.scanOnly &&
                               canRemove &&
                               ['attached', 'stale'].includes(slip.status) && (
@@ -636,7 +653,8 @@ export function PackingSlipsPage() {
                                   Detach
                                 </Button>
                               )}
-                            {!current.scanOnly &&
+                            {!existing &&
+                              !current.scanOnly &&
                               canRemove &&
                               slip.status !== 'ignored' && (
                                 <Button
@@ -668,6 +686,7 @@ export function PackingSlipsPage() {
           slip={selectedReview}
           canConfirm={
             !current?.scanOnly &&
+            !selectedReview.existingAttachment &&
             canEdit &&
             (!selectedReview.invoiceId || canRemove)
           }

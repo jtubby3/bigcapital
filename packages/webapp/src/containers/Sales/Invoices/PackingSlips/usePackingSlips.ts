@@ -33,6 +33,7 @@ export interface SlipAttachment extends PackingSlipSelection {
 export interface PackingSlip extends Omit<SlipAttachment, 'status'> {
   fileId: number;
   status: SlipAttachment['status'] | 'review' | 'ignored' | 'duplicate';
+  existingAttachment?: { invoiceId: number; invoiceNo: string };
   scanOutcome?: 'automatic' | 'paddle' | 'review';
   invoiceId?: number;
   invoiceNo?: string;

@@ -215,6 +215,25 @@ export class PackingSlipsService {
       : addPaddleSuggestions(pages, invoices, proposals, pending, read);
   }
 
+  private async linkedMatches(keys: string[]) {
+    if (!keys.length) return new Map();
+    const rows = await this.db()(SLIP)
+      .join('document_links', 'document_links.documentId', `${SLIP}.documentId`)
+      .join('sales_invoices', 'sales_invoices.id', `${SLIP}.invoiceId`)
+      .where(`${SLIP}.status`, 'attached')
+      .where(`${SLIP}.superseded`, false)
+      .where('document_links.modelRef', 'SaleInvoice')
+      .whereRaw('?? = ??', ['document_links.modelId', `${SLIP}.invoiceId`])
+      .whereIn(`${SLIP}.activeKey`, keys)
+      .select(`${SLIP}.activeKey`, `${SLIP}.invoiceId`, 'sales_invoices.invoiceNo');
+    return new Map<string, { invoiceId: number; invoiceNo: string }>(
+      rows.map(({ activeKey, invoiceId, invoiceNo }) => [
+        activeKey,
+        { invoiceId, invoiceNo },
+      ]),
+    );
+  }
+
   async getBatch(id: number, recheck = false) {
     await this.access();
     const batch = await this.batch(id);
@@ -225,6 +244,14 @@ export class PackingSlipsService {
     const slips = await this.db()(SLIP)
       .where({ batchId: id, superseded: false })
       .orderBy('id');
+    const linked =
+      preparation && !batch.scanOnly
+        ? await this.linkedMatches(
+            slips
+              .filter((slip) => ['review', 'duplicate'].includes(slip.status))
+              .map((slip) => slip.identityHash),
+          )
+        : undefined;
     const targets = await Promise.all(
       [...new Set(slips.map((s) => s.invoiceId).filter(Boolean))].map((id) =>
         this.loadInvoice(id),
@@ -345,6 +372,7 @@ export class PackingSlipsService {
             customerName: invoice?.customerName,
             evidence,
             scanOutcome: batch.scanOnly ? matchOutcome(evidence) : undefined,
+            existingAttachment: linked?.get(slip.identityHash),
             error: stale
               ? 'Invoice or attachment changed. Review and confirm again.'
               : slip.error,
