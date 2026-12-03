@@ -25,7 +25,7 @@ import { getBillItemCosts } from '../Bills/subscribers/BillItemPricingSubscriber
 import { SETTINGS_PROVIDER } from '../Settings/Settings.types';
 import { SettingsStore } from '../Settings/SettingsStore';
 import { parseVendorInvoice, pjpMatches } from './vendorInvoiceParser';
-import { OptionKind, Review, Scan, ScanFileInput } from './vendorScanTypes';
+import { OptionKind, Review, Scan, ScanFileInput, VendorScanProgress } from './vendorScanTypes';
 import { emptyReview, normalizeReview } from './vendorScanReview';
 import { reconcileInvoice } from './vendorScanAccounting';
 
@@ -84,8 +84,10 @@ export class VendorInvoiceScanService {
 
   private async view(row: any): Promise<Scan> {
     const { id, name, status, version, billId, error } = row;
+    const progress = status === 'processing' ? await this.scanProgress(id, version) : undefined;
     return {
       id, name, status, version, billId, error,
+      ...(progress && { progress }),
       review: this.review(row),
       files: await this.db()(FILES).where({ scanId: id }).select('id', 'name', 'pageCount').orderBy('id'),
     };
@@ -151,13 +153,26 @@ export class VendorInvoiceScanService {
     return this.view(await this.row(row.id));
   }
 
+  private jobId(organizationId: string, id: number, version: number) {
+    return `vendor-${organizationId}-${id}-${version}`;
+  }
+
+  private async scanProgress(id: number, version: number) {
+    const job = await this.queue
+      .getJob(this.jobId(this.cls.get<string>('organizationId'), id, version))
+      .catch(() => undefined);
+    const progress = job?.progress as VendorScanProgress | undefined;
+    if (progress?.stage === 'reading' || progress?.stage === 'matching')
+      return progress;
+  }
+
   private async enqueue(row: { id: number; version: number; userId: number }) {
     const organizationId = this.cls.get<string>('organizationId');
     try {
       await this.queue.add('scan', {
         id: row.id, version: row.version, organizationId, userId: row.userId,
       }, {
-        jobId: `vendor-${organizationId}-${row.id}-${row.version}`,
+        jobId: this.jobId(organizationId, row.id, row.version),
         attempts: 3, backoff: { type: 'exponential', delay: 2000 },
         removeOnComplete: { age: 3600 }, removeOnFail: { age: 86400 },
       });
@@ -187,7 +202,12 @@ export class VendorInvoiceScanService {
     return this.scanner.preview(await this.read(file.key), file.mime, page);
   }
 
-  async process(id: number, version: number, lastAttempt: boolean) {
+  async process(
+    id: number,
+    version: number,
+    lastAttempt: boolean,
+    reportProgress?: (progress: VendorScanProgress) => Promise<void>,
+  ) {
     const expected = { id, version };
     const claimed = await this.db()(SCANS).where(expected).whereIn('status', ['queued', 'processing'])
       .update({ status: 'processing', error: null });
@@ -196,10 +216,22 @@ export class VendorInvoiceScanService {
       const source = await this.db()(FILES).where({ scanId: id }).orderBy('id');
       const pages: ScanPage[] = [];
       const pageSources = new Map<number, { fileId: number; page: number }>();
-      for (const file of source) {
+      for (const [index, file] of source.entries()) {
         const current = await this.row(id);
         if (current.version !== version || current.status !== 'processing') return;
-        const result = await this.scanner.scan(await this.read(file.key), file.mime, { preferTextLayer: true });
+        const reportPages = (scannedPages: number, totalPages: number) =>
+          reportProgress?.({
+            stage: 'reading',
+            fileNumber: index + 1,
+            fileCount: source.length,
+            scannedPages,
+            totalPages,
+          });
+        await reportPages(0, 0);
+        const result = await this.scanner.scan(await this.read(file.key), file.mime, {
+          preferTextLayer: true,
+          onProgress: ({ scannedPages, totalPages }) => reportPages(scannedPages, totalPages),
+        });
         if (pages.length + result.length > 200) throw new Error('Too many invoice pages.');
         for (const page of result) {
           const index = pages.length + 1;
@@ -208,6 +240,7 @@ export class VendorInvoiceScanService {
         }
         await this.db()(FILES).where({ id: file.id }).update({ pageCount: result.length });
       }
+      await reportProgress?.({ stage: 'matching' });
       const parsed = parseVendorInvoice(pages);
       if (parsed.blocked) {
         await this.db()(SCANS).where({ ...expected, status: 'processing' }).update({

@@ -18,6 +18,11 @@ export class VendorInvoiceScanProcessor extends WorkerHost {
     const { id, version, userId, organizationId } = job.data;
     this.cls.set('userId', userId);
     this.cls.set('organizationId', organizationId);
-    await this.scans.process(id, version, job.attemptsMade + 1 >= (job.opts.attempts ?? 1));
+    await this.scans.process(
+      id,
+      version,
+      job.attemptsMade + 1 >= (job.opts.attempts ?? 1),
+      (progress) => job.updateProgress({ ...progress }).catch(() => undefined),
+    );
   }
 }

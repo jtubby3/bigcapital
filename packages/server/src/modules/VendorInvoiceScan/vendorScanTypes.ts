@@ -37,6 +37,16 @@ export interface Review {
   warnings: string[];
 }
 
+export type VendorScanProgress =
+  | {
+      stage: 'reading';
+      fileNumber: number;
+      fileCount: number;
+      scannedPages: number;
+      totalPages: number;
+    }
+  | { stage: 'matching' };
+
 export interface Scan {
   id: number;
   status: 'queued' | 'processing' | 'review' | 'failed' | 'posted' | 'cancelled';
@@ -46,6 +56,7 @@ export interface Scan {
   error: string | null;
   files: { id: number; name: string; pageCount: number }[];
   review: Review;
+  progress?: VendorScanProgress;
 }
 
 export type OptionKind = 'item' | 'vendor' | 'warehouse' | 'branch' | 'charge' | 'tax';

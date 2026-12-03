@@ -167,11 +167,60 @@ function TelegramPanel({
   );
 }
 
+function InvoiceProgress({
+  label,
+  status,
+  value,
+  max = 1,
+}: {
+  label: string;
+  status: string;
+  value?: number;
+  max?: number;
+}) {
+  return (
+    <div className={styles.progress}>
+      <p role="status">{status}</p>
+      <progress
+        aria-label={label}
+        aria-valuetext={status}
+        value={value}
+        max={max}
+      />
+    </div>
+  );
+}
+
+function ScanProgress({ scan }: { scan: Scan }) {
+  const progress = scan.progress;
+  const reading = progress?.stage === 'reading' ? progress : undefined;
+  const file =
+    reading && reading.file_count > 1
+      ? `File ${reading.file_number} of ${reading.file_count}. `
+      : '';
+  let status = 'Preparing invoice scan…';
+  if (scan.status === 'queued') status = 'Waiting for the local scanner…';
+  else if (progress?.stage === 'matching') status = 'Matching invoice lines…';
+  else if (reading?.total_pages)
+    status = `${reading.scanned_pages} of ${reading.total_pages} pages read.`;
+
+  return (
+    <InvoiceProgress
+      label="Invoice scan progress"
+      status={file + status}
+      max={reading?.total_pages || undefined}
+      value={reading?.total_pages ? reading.scanned_pages : undefined}
+    />
+  );
+}
+
 function ScanUpload({
   busy,
+  progress,
   upload,
 }: {
   busy: boolean;
+  progress?: number;
   upload: (files: File[]) => Promise<void>;
 }) {
   const id = useId();
@@ -229,6 +278,17 @@ function ScanUpload({
           {error}
         </Callout>
       )}
+      {busy && (
+        <InvoiceProgress
+          label="Invoice upload progress"
+          status={
+            progress === 1
+              ? 'Preparing invoice scan…'
+              : 'Uploading invoice files…'
+          }
+          value={progress === 1 ? undefined : progress}
+        />
+      )}
       <div className={styles.actions}>
         <Button
           intent="primary"
@@ -277,6 +337,7 @@ function VendorScanWorkspace({
     ability.can(BillAction.Create, AbilitySubject.Bill) &&
     ability.can('Create', AbilitySubject.Attachment);
   const [busy, setBusy] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number>();
   const running = useRef(false);
   const [error, setError] = useState('');
   const [selection, setSelection] = useState<PageSelection>();
@@ -331,7 +392,12 @@ function VendorScanWorkspace({
     await run(async () => {
       const body = new FormData();
       for (const file of files) body.append('files', file);
-      const response = await http.post<Scan>('/', body);
+      setUploadProgress(undefined);
+      const response = await http.post<Scan>('/', body, {
+        onUploadProgress: ({ loaded, total }) => {
+          if (total) setUploadProgress(Math.min(1, loaded / total));
+        },
+      });
       saveScan(response.data);
       openScan(response.data.id);
     });
@@ -406,7 +472,9 @@ function VendorScanWorkspace({
           </div>
         </aside>
         <div className={styles.content}>
-          {!id && canEdit && <ScanUpload upload={upload} busy={busy} />}
+          {!id && canEdit && (
+            <ScanUpload upload={upload} busy={busy} progress={uploadProgress} />
+          )}
           {!id && !canEdit && <p>Select a recent scan to view it.</p>}
           {id && scanQuery.isPending && <Spinner size={24} />}
           {scanQuery.isError && (
@@ -437,12 +505,7 @@ function VendorScanWorkspace({
                   {scan.error}
                 </Callout>
               )}
-              {pending(scan) && (
-                <p aria-live="polite">
-                  Processing your invoice locally. You can leave and return to
-                  this review.
-                </p>
-              )}
+              {pending(scan) && <ScanProgress scan={scan} />}
               <div className={styles.actions}>
                 {canEdit &&
                   (pending(scan) ||

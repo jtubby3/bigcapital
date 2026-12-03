@@ -80,6 +80,15 @@ export interface Scan extends ScanSummary {
   error?: string;
   files: ScanFile[];
   review?: Review;
+  progress?:
+    | {
+        stage: 'reading';
+        file_number: number;
+        file_count: number;
+        scanned_pages: number;
+        total_pages: number;
+      }
+    | { stage: 'matching' };
 }
 
 export interface PurchasePreview {
