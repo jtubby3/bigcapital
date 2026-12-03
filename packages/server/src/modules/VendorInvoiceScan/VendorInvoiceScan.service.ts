@@ -307,6 +307,7 @@ export class VendorInvoiceScanService {
           [seed.name, seed.name.split(':').at(-1)].some(name => normalized(name) === normalized(value))));
       if (candidates.length !== 1) continue;
       const [item] = candidates;
+      const extractionNote = line.attention;
       line.itemId = item.id;
       line.itemName = item.name;
       if (match && (match.billingUnit !== line.billingUnit || match.pack !== line.pack)) {
@@ -321,6 +322,7 @@ export class VendorInvoiceScanService {
       } else if (line.billingUnit === 'CS') {
         line.casesPerUnit ||= '1';
       }
+      line.attention = [...new Set([extractionNote, line.attention].filter(Boolean))].join(' ') || undefined;
     }
   }
 
@@ -439,7 +441,13 @@ export class VendorInvoiceScanService {
       .slice(0, 8)
       .map(word => ['name', `%${word}%`, 'purchaseDescription', `%${word}%`]);
     const [byCode, byDescription] = await Promise.all([
-      itemCode ? catalog().where({ code: itemCode }).orderBy('id').limit(3) : [],
+      itemCode ? catalog().where(builder => {
+        builder.where({ code: itemCode });
+        if (/[0o]/i.test(itemCode)) {
+          builder.orWhereRaw("REPLACE(UPPER(??), 'O', '0') = ?", ['code', itemCode.toUpperCase().replace(/O/g, '0')]);
+        }
+      }).orderByRaw('CASE WHEN ?? = ? THEN 0 ELSE 1 END', ['code', itemCode])
+        .orderBy('id').limit(3) : [],
       terms.length >= 2 ? catalog()
         .where(builder => {
           for (const term of terms) builder.orWhereRaw(descriptionMatch, term);

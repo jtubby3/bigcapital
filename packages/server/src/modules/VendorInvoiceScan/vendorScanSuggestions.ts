@@ -77,6 +77,11 @@ export function rankItemSuggestions(
       return [{ item, score: 10, reason: 'Matching inventory code' }];
     }
 
+    if (code && /[0o]/i.test(code) &&
+      item.code?.trim().toUpperCase().replace(/O/g, '0') === code.toUpperCase().replace(/O/g, '0')) {
+      return [{ item, score: 5, reason: 'Possible O/0 code reading. Verify against the invoice.' }];
+    }
+
     // A size mismatch in the same unit is poor evidence for a new link.
     for (const [unit, itemSizes] of sizes(
       `${item.name} ${item.description ?? ''}`,

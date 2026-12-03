@@ -124,6 +124,57 @@ describe('vendor invoice extraction', () => {
     expect(parseVendorInvoice([page]).lines.map(line => line.code)).toEqual(['AB123', 'CD456']);
   });
 
+  it('corrects O only in numeric fields and six-digit PJP codes, with review notes', () => {
+    const page = invoice();
+    page.lines.find(line => line.text === '035540')!.text = 'O3554O';
+    page.lines.find(line => line.text === '$63.40')!.text = '$63.4O';
+    page.lines.find(line => line.text === '$126.80')!.text = '$126.8O';
+    page.lines.find(line => line.text === '25/100')!.text = '25/1OO';
+    page.lines.find(line => line.text === '$171.15')!.text = '$171.15';
+    const scan = parseVendorInvoice([page]);
+    expect(scan.lines[0]).toMatchObject({
+      code: '035540', pack: '25/100', unitPrice: '63.40', amount: '126.80',
+    });
+    expect(scan.lines[0].attention).toMatch(/letter O.*zero/i);
+  });
+
+  it('retains ordinary letters O in alphanumeric codes and descriptions', () => {
+    const page = invoice();
+    page.lines.find(line => line.text === '035540')!.text = 'MON-20';
+    page.lines.find(line => line.text === 'Cups')!.text = 'FOOD CONTAINER';
+    expect(parseVendorInvoice([page]).lines[0]).toMatchObject({
+      code: 'MON-20', description: 'FOOD CONTAINER',
+    });
+  });
+
+  it('keeps long descriptions and wrapped packs inside their product boundary', () => {
+    const page = invoice();
+    page.lines = page.lines.filter(line => line.y !== .52);
+    page.lines.find(line => line.text === '25/100')!.text = '25/';
+    page.lines.push(cell('1OO', .39, .492));
+    for (let n = 1; n <= 7; n++) page.lines.push(cell('continued ' + n, .20, .48 + n * .012));
+    const scan = parseVendorInvoice([page]);
+    expect(scan.lines).toHaveLength(1);
+    expect(scan.lines[0].pack).toBe('25/100');
+    expect(scan.lines[0].description).toContain('continued 7');
+    expect(scan.lines[0].attention).toMatch(/wrapped.*pack/i);
+  });
+
+  it('recovers O in the numeric PJP invoice number while preserving its leading zero', () => {
+    const scan = parseVendorInvoice([invoice('O2147213')]);
+    expect(scan.invoiceNumber).toBe('02147213');
+    expect(scan.warnings.join(' ')).toMatch(/letter O.*zero/i);
+  });
+
+  it('joins a six-digit vendor code split over printed lines', () => {
+    const page = invoice();
+    page.lines.find(line => line.text === '035540')!.text = '035';
+    page.lines.push(cell('540', .031, .492));
+    const scan = parseVendorInvoice([page]);
+    expect(scan.lines[0].code).toBe('035540');
+    expect(scan.lines[1].description).toBe('Other product');
+  });
+
   it('leaves unknown input editable without guessing ordered or item values', () => {
     const scan = parseVendorInvoice([{ page: 1, lines: [cell('Ordered: 8', .1, .2)] }]);
     expect(scan.lines).toEqual([]);

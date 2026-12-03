@@ -98,7 +98,7 @@ function date(text: string) {
 
 function decimal(text?: string, places = 2) {
   if (!text) return '';
-  const value = text.trim().replace(/^\$\s*/, '');
+  const value = text.trim().replace(/^\$\s*/, '').replace(/[Oo]/g, '0');
   const format = new RegExp(
     `^(?:\\d{1,3}(?:,\\d{3})+|\\d{1,9})(?:\\.\\d{1,${places}})?$`,
   );
@@ -145,7 +145,8 @@ function headerInvoiceNo(lines: RecognizedLine[], pjp: boolean) {
     const match = invoiceNoLabel.exec(line.text);
     if (!match) continue;
     const tail = line.text.slice(match.index + match[0].length);
-    const possible = tail.split(/\s+/)[0];
+    const token = tail.split(/\s+/)[0];
+    const possible = pjp && /^[0-9Oo]{7,12}$/.test(token) ? token.replace(/[Oo]/g, '0') : token;
     if (vendorCode.test(possible) && /\d/.test(possible)) {
       numbers.push(possible);
       continue;
@@ -155,7 +156,7 @@ function headerInvoiceNo(lines: RecognizedLine[], pjp: boolean) {
       other.x + other.width >= line.x - .02 && other.x <= line.x + .08,
     );
     const values = candidates.flatMap((other) => {
-      if (pjp) return other.text.match(/(?:^|\s)\d{7,12}(?=\s|$)/g)?.map((n) => n.trim()) ?? [];
+      if (pjp) return other.text.match(/(?:^|\s)[0-9Oo]{7,12}(?=\s|$)/g)?.map((n) => n.trim().replace(/[Oo]/g, '0')) ?? [];
       return vendorCode.test(other.text) && /\d/.test(other.text) ? [other.text] : [];
     });
     if (values.length === 1) numbers.push(values[0]);
@@ -165,9 +166,9 @@ function headerInvoiceNo(lines: RecognizedLine[], pjp: boolean) {
   if (pjp && !numbers.length) {
     const marker = lines.find((line) => /^\d+\s+of\s+\d+$/i.test(line.text));
     const candidate = marker && lines.find((line) =>
-      line.x > marker.x + .16 && sameRow(marker, line) && /^\d{7,12}$/.test(line.text),
+      line.x > marker.x + .16 && sameRow(marker, line) && /^[0-9Oo]{7,12}$/.test(line.text),
     );
-    if (candidate) numbers.push(candidate.text);
+    if (candidate) numbers.push(candidate.text.replace(/[Oo]/g, '0'));
   }
   return numbers;
 }
@@ -241,7 +242,7 @@ function readTable(page: ScanPage, pjp: boolean): VendorInvoiceLine[] {
         columnOf(cell) === 'code' && sameRow(previous, cell),
       );
       const wrappedCode = pjp && codeCell && previousCode &&
-        /[A-Z]/i.test(previousCode.text) && !/^\d{6}$/.test(line.text) &&
+        (/[A-Z]/i.test(previousCode.text) || previousCode.text.length < 6) && !/^\d{6}$/.test(line.text) &&
         centerY(line) - centerY(previousCode) < .02 &&
         Math.abs(line.x - previousCode.x) < .012 &&
         !table.some((cell) => sameRow(line, cell) &&
@@ -273,10 +274,23 @@ function readTable(page: ScanPage, pjp: boolean): VendorInvoiceLine[] {
     };
     const text = (name: Column['name']) => {
       const matches = row.filter((cell) => columnOf(cell) === name);
+      if (name === 'pack') {
+        const parts = continuations.filter((cell) => columnOf(cell) === name);
+        if (parts.length > 1 && parts.every((cell, index) =>
+          Math.abs(cell.x - parts[0].x) < .012 &&
+          (!index || centerY(cell) - centerY(parts[index - 1]) > .006))) {
+          notes.push('Check the wrapped pack size against the original invoice.');
+          return parts.map((cell) => cell.text).join('');
+        }
+      }
       return matches.length === 1 ? matches[0].text : '';
     };
     const field = (name: Column['name'], validate: (value: string) => string, wrapped = false) => {
-      const visual = validate(text(name));
+      const raw = text(name);
+      const visual = validate(raw);
+      if (visual && /[Oo]/.test(raw) && ['shipped', 'unitPrice', 'amount'].includes(name)) {
+        notes.push('The letter O was read as zero in a numeric field. Verify against the invoice.');
+      }
       const layer = validate(embedded(name, wrapped));
       if (layer && !visual) {
         usedTextLayer = true;
@@ -294,14 +308,14 @@ function readTable(page: ScanPage, pjp: boolean): VendorInvoiceLine[] {
     };
     const continuations = table.filter((cell) =>
       centerY(cell) >= centerY(anchor) - .009 &&
-      centerY(cell) < (next ? centerY(next) - .009 : centerY(anchor) + .06),
+      (sameRow(anchor, cell) || !next || centerY(cell) < centerY(next) - .006),
     );
     const description = continuations
       .filter((cell) => columnOf(cell) === 'description')
       .map((cell) => cell.text).join(' ');
     let code = field('code', (value) => vendorCode.test(value) ? value : '', true);
     const codeCells = continuations.filter((cell) => columnOf(cell) === 'code');
-    if (pjp && /[A-Z]/i.test(code) && codeCells.length > 1 && codeCells.length <= 3 &&
+    if (pjp && (/[A-Z]/i.test(code) || code.length < 6) && codeCells.length > 1 &&
       codeCells.every((cell, index) =>
         /^[A-Z0-9./_-]+$/i.test(cell.text) &&
         Math.abs(cell.x - codeCells[0].x) < .012 &&
@@ -312,7 +326,17 @@ function readTable(page: ScanPage, pjp: boolean): VendorInvoiceLine[] {
         notes.push('Check the wrapped vendor code against the original invoice.');
       }
     }
-    const pack = field('pack', (value) => value);
+    if (pjp && /^(?=[0-9Oo]{6}$)(?=.*\d)[0-9Oo]+$/.test(code) && /[Oo]/.test(code)) {
+      code = code.replace(/[Oo]/g, '0');
+      notes.push('The letter O was read as zero in a numeric vendor code. Verify against the invoice.');
+    }
+    const pack = field('pack', (value) => {
+      if (/^(?=.*\d)[0-9Oo]+(?:[/.xX][0-9Oo]+)*$/.test(value) && /[Oo]/.test(value)) {
+        notes.push('The letter O was read as zero in the pack size. Verify against the invoice.');
+        return value.replace(/[Oo]/g, '0');
+      }
+      return value;
+    });
     const billingUnit = field('unit', (value) => {
       const unit = value.toUpperCase();
       const pattern = pjp ? /^(?:CS|EA|INP|BX|PK)$/ : /^[A-Z]{1,5}$/;
@@ -391,6 +415,9 @@ export function parseVendorInvoice(input: ScanPage[]): ParsedVendorInvoice {
   const invoiceNumbers = [...new Set(pages.flatMap((page) =>
     headerInvoiceNo(page.lines.filter((line) => line.y < .43), pjp),
   ))];
+  if (pjp && headers.some(line => line.text.match(/(?:^|\s)[0-9Oo]{7,12}(?=\s|$)/g)?.some(token => /[Oo]/.test(token)))) {
+    warnings.push('The letter O was read as zero in the numeric invoice number. Verify against the original.');
+  }
   if (invoiceNumbers.length > 1) warnings.push('Multiple invoice numbers detected. Separate these pages before posting.');
   const labeledVendor = headers.find((line) => /^(?:vendor|supplier)\s*:\s*\S/i.test(line.text));
   const vendorName = pjp ? 'Penn Jersey Paper Co.' :
@@ -398,6 +425,11 @@ export function parseVendorInvoice(input: ScanPage[]): ParsedVendorInvoice {
 
   function amount(label: RegExp, purpose: string) {
     const candidates = amountFromLabel(allLines, label);
+    if (candidates.length && allLines.some((line) => label.test(line.text) &&
+      allLines.some((cell) => sameRow(line, cell) && cell.x > line.x &&
+        /[Oo]/.test(cell.text) && decimal(cell.text)))) {
+      warnings.push('The letter O was read as zero in an invoice total or charge. Verify against the original.');
+    }
     if (candidates.length > 1) warnings.push(`Conflicting ${purpose} values. Review the original pages.`);
     return candidates.length === 1 ? candidates[0] : '';
   }

@@ -47,6 +47,7 @@ describe('vendor scan item suggestions', () => {
             if (sql.sql.includes('from `VENDOR_INVOICE_SCANS`'))
               return { status };
             if (sql.sql.includes('from `ITEMS`')) {
+              if (sql.sql.includes('REPLACE(UPPER(')) return catalogue;
               if (sql.sql.includes('`CODE` = ?')) {
                 const code = sql.bindings.find(
                   (value) => typeof value === 'string' && value !== 'inventory',
@@ -93,7 +94,7 @@ describe('vendor scan item suggestions', () => {
     );
     expect(catalogQueries).toHaveLength(2);
     const descriptionQuery = catalogQueries.find(({ sql }) =>
-      sql.includes('CASE WHEN'),
+      sql.includes('LOWER(`NAME`) LIKE ?'),
     );
     expect(descriptionQuery.sql).toContain('LOWER(`NAME`) LIKE ?');
     expect(descriptionQuery.sql).toContain(
@@ -106,6 +107,24 @@ describe('vendor scan item suggestions', () => {
       expect(query.sql).toContain('`TYPE` = ?');
       expect(query.sql).toContain('limit ?');
     }
+  });
+
+  it('offers O/0 alternatives as unconfirmed choices and preserves the actual catalog code', async () => {
+    const result = await service.suggestions(7, 'OO325', '');
+    expect(result).toEqual([{ ...exactItem, reason: 'Possible O/0 code reading. Verify against the invoice.' }]);
+    expect(reads.some(({sql}) => sql.includes('REPLACE(UPPER('))).toBe(true);
+    expect(result[0]).not.toHaveProperty('confirmed');
+  });
+
+  it('ranks the exact code before an O/0 alternative and keeps both available for review', async () => {
+    catalogue = [
+      {id: 11, code: 'OO325', name: 'Letter code item', description: ''},
+      exactItem,
+    ];
+    const choices = await service.suggestions(7, 'OO325', '');
+    expect(choices.map(item => item.code)).toEqual(['OO325', '00325']);
+    expect(choices[0].reason).toBe('Matching inventory code');
+    expect(choices[1].reason).toMatch(/O\/0/);
   });
 
   it('uses descriptive evidence on a scan with no vendor mapping or readable code', async () => {
