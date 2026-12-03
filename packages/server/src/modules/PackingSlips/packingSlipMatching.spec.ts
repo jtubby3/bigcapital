@@ -69,6 +69,164 @@ const review = (
   return result;
 };
 
+describe('exact invoice number and customer name', () => {
+  test('does not accept a customer-name prefix when no address is saved', () => {
+    review(
+      [
+        page([
+          'PACKING SLIP',
+          'Invoice No: INV-00017/A',
+          'Ship to: Orchard Market West',
+        ]),
+      ],
+      [invoice({ shippingAddress: '' })],
+    );
+  });
+  test('rejects a different ship-to account even when no address is saved', () => {
+    const scan = primary();
+    scan.lines.push({
+      ...scan.lines[0],
+      text: 'Ship to: Ocean Bakery',
+      y: 0.7,
+    });
+    review([scan], [invoice({ shippingAddress: '' })]);
+  });
+  test('accepts a matching partial street without requiring the missing city and ZIP', () => {
+    const scan = primary();
+    scan.lines.push({
+      ...scan.lines[0],
+      text: 'Ship to: 18 Apple Road',
+      y: 0.7,
+    });
+    expect(matchSlip([scan], [invoice()])).toMatchObject({
+      verified: true,
+      invoiceId: 1,
+    });
+  });
+  test('a clear wrong street still conflicts when the next address line is uncertain', () => {
+    const scan = primary();
+    scan.lines.push(
+      { ...scan.lines[0], text: 'Ship to: 90 Ocean Road', y: 0.7 },
+      { ...scan.lines[0], text: 'unreadable city', y: 0.75, confidence: 0.3 },
+    );
+    review([scan]);
+  });
+  test('checks explicit invoice dates on continuation pages', () => {
+    const head = primary();
+    head.lines.push({ ...head.lines[0], text: 'Page 1 of 2', y: 0.8 });
+    const tail = page(
+      [
+        'PACKING SLIP CONTINUED',
+        'Invoice No: INV-00017/A',
+        'Invoice date: 2026-11-12',
+        'Page 2 of 2',
+      ],
+      2,
+    );
+    review([head, tail]);
+  });
+  test('recognizes a conflicting standard Date of Issue', () => {
+    const scan = primary();
+    scan.lines.push({
+      ...scan.lines[0],
+      text: 'Date of Issue 11/12/2026',
+      y: 0.7,
+    });
+    review([scan]);
+  });
+  test('does not report missing saved optional values as conflicts on a verified match', () => {
+    const scan = page([
+      'PACKING SLIP',
+      'Invoice No: INV-00017/A',
+      'Customer: Orchard Market',
+      'Ship to: 18 Apple Road',
+      'PO: PO-98765',
+      'Delivery date: 2026-11-12',
+    ]);
+    const result = matchSlip(
+      [scan],
+      [invoice({ shippingAddress: '', referenceNo: '', shippingDate: '' })],
+    );
+    expect(result.verified).toBe(true);
+    expect(result.reasons.some((reason) => /conflicts/.test(reason))).toBe(
+      false,
+    );
+  });
+
+  test.each([
+    'Ship to: unreadable address',
+    'PO: unreadable reference',
+    'Tracking: unreadable tracking',
+    'Delivery date: unreadable date',
+    'Customer: unreadable duplicate',
+  ])(
+    'accepts matching identity despite uncertain optional text: %s',
+    (text) => {
+      const scan = primary();
+      scan.lines.push({ ...scan.lines[0], text, y: 0.7, confidence: 0.4 });
+      expect(matchSlip([scan], [invoice()])).toMatchObject({
+        verified: true,
+        invoiceId: 1,
+        route: 'invoice-number',
+      });
+    },
+  );
+  test('a shared customer name does not weaken a unique invoice number', () => {
+    expect(
+      matchSlip(
+        [primary()],
+        [
+          invoice(),
+          invoice({
+            id: 2,
+            invoiceNo: 'INV-999',
+            customerId: 20,
+          }),
+        ],
+      ),
+    ).toMatchObject({ verified: true, invoiceId: 1 });
+  });
+  test('an exact explicit customer name can corroborate even a generic account name', () => {
+    expect(
+      matchSlip(
+        [primary('INV-00017/A', 'Store')],
+        [invoice({ customerName: 'Store' })],
+      ),
+    ).toMatchObject({ verified: true, invoiceId: 1 });
+  });
+  test('a printed reference or delivery date is not a contradiction when the invoice has none', () => {
+    const scan = page([
+      'PACKING SLIP',
+      'Invoice No: INV-00017/A',
+      'Customer: Orchard Market',
+      'PO: PO-82719',
+      'Delivery date: 2026-11-12',
+    ]);
+    expect(
+      matchSlip([scan], [invoice({ referenceNo: '', shippingDate: '' })]),
+    ).toMatchObject({ verified: true, invoiceId: 1 });
+  });
+  test.each([
+    'Customer: Ocean Bakery',
+    'Ship to: 90 Ocean Road Albany NY 12201',
+    'PO: PO-99999',
+    'Tracking: TRACK-99999',
+    'Delivery date: 2026-11-20',
+    'Invoice date: 2026-11-20',
+    'APL-RED 13 case',
+    'APL-RED 6 piece',
+  ])('keeps a clear contradiction in review: %s', (text) => {
+    const scan = primary();
+    scan.lines.push({ ...scan.lines[0], text, y: 0.7 });
+    review([scan], [invoice({ trackingNo: 'TRACK-82719' })]);
+  });
+  test('still requires a confident customer name when optional corroboration is absent', () => {
+    const scan = primary();
+    scan.lines[2].confidence = 0.4;
+    review([scan]);
+  });
+});
+
 describe('packing slip identity', () => {
   test('matches a labeled exact number and distinctive customer', () => {
     expect(matchSlip([primary()], [invoice()])).toMatchObject({
@@ -154,7 +312,7 @@ describe('packing slip identity', () => {
       ).verified,
     ).toBe(true);
   });
-  test('shared address and generic customer names cannot corroborate identity', () => {
+  test('a shared address alone cannot corroborate identity', () => {
     const p = page([
       'PACKING SLIP',
       'Invoice No: INV-00017/A',
@@ -171,10 +329,6 @@ describe('packing slip identity', () => {
           customerName: 'Ocean Bakery',
         }),
       ],
-    );
-    review(
-      [primary('INV-00017/A', 'Store')],
-      [invoice({ customerName: 'Store' })],
     );
   });
   test('low confidence identity does not authorize linking', () => {
@@ -434,7 +588,7 @@ describe('accountable conservative page grouping', () => {
 });
 
 describe('adversarial evidence and boundary conflicts', () => {
-  test('uncertain explicit identity fields keep an otherwise strong match in review', () => {
+  test('uncertain extra identity text does not block a confident number and customer', () => {
     const p = primary();
     p.lines.push({
       ...p.lines[0],
@@ -442,7 +596,7 @@ describe('adversarial evidence and boundary conflicts', () => {
       text: 'Customer: Ocean Bakery',
       confidence: 0.5,
     });
-    review([p]);
+    expect(matchSlip([p], [invoice()]).verified).toBe(true);
   });
   test('a different recipient on ship-to is a customer conflict', () => {
     review([
@@ -713,7 +867,7 @@ describe('Bigcapital template layouts', () => {
       ['TRACK-887712', 0.199, 0.178, 0.142],
       ['Invoice number', 0.038, 0.199, 0.099],
       ['INV-00017/A', 0.2, 0.199, 0.067],
-      ['Date of Issue 11 Nov 2026', 0.038, 0.22, 0.24],
+      ['Date of Issue 10 Nov 2026', 0.038, 0.22, 0.24],
       ['Billed To', 0.511, 0.273, 0.059],
       ['Orchard Market', 0.51, 0.293, 0.153],
       ['Ship To', 0.668, 0.356, 0.052],
@@ -831,7 +985,7 @@ describe('printed packing-slip recipient blocks', () => {
     expect(result.candidates[0].reasons).toContain(
       'Customer matched: Orchard Market.',
     );
-    expect(result.verified).toBe(false);
+    expect(result.verified).toBe(true);
   });
   test('shows a readable but low-confidence invoice number ahead of unrelated candidates for review', () => {
     const p = printed();
