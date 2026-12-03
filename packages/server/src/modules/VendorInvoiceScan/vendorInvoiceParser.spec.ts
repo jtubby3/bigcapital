@@ -175,6 +175,20 @@ describe('vendor invoice extraction', () => {
     expect(scan.lines[1].description).toBe('Other product');
   });
 
+  it('keeps quantity and prices on the following line with the product above them', () => {
+    const page = invoice();
+    for (const text of ['25/100', 'CS', '8', '2', '$63.40', '$126.80']) {
+      page.lines.find(line => line.text === text)!.y += .012;
+    }
+    const scan = parseVendorInvoice([page]);
+    expect(scan.lines).toHaveLength(2);
+    expect(scan.lines[0]).toMatchObject({
+      code: '035540', billingUnit: 'CS', shipped: '2',
+      unitPrice: '63.40', amount: '126.80', pack: '25/100',
+    });
+    expect(scan.lines[0].attention).toMatch(/following line/i);
+  });
+
   it('leaves unknown input editable without guessing ordered or item values', () => {
     const scan = parseVendorInvoice([{ page: 1, lines: [cell('Ordered: 8', .1, .2)] }]);
     expect(scan.lines).toEqual([]);

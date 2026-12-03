@@ -247,7 +247,12 @@ function readTable(page: ScanPage, pjp: boolean): VendorInvoiceLine[] {
         Math.abs(line.x - previousCode.x) < .012 &&
         !table.some((cell) => sameRow(line, cell) &&
           ['unit', 'shipped', 'unitPrice', 'amount'].includes(columnOf(cell)));
-      if (!wrappedCode) anchors.push(line);
+      const wrappedValues = monetaryCell && previousCode &&
+        centerY(line) - centerY(previousCode) < .02 &&
+        !table.some((cell) => sameRow(line, cell) && columnOf(cell) === 'code') &&
+        !table.some((cell) => sameRow(previousCode, cell) &&
+          ['unitPrice', 'amount'].includes(columnOf(cell)) && decimal(cell.text, 6));
+      if (!wrappedCode && !wrappedValues) anchors.push(line);
     }
   }
 
@@ -274,6 +279,16 @@ function readTable(page: ScanPage, pjp: boolean): VendorInvoiceLine[] {
     };
     const text = (name: Column['name']) => {
       const matches = row.filter((cell) => columnOf(cell) === name);
+      if (!matches.length && name !== 'code' && name !== 'description') {
+        const below = continuations.filter((cell) =>
+          columnOf(cell) === name && centerY(cell) > centerY(anchor) &&
+          centerY(cell) - centerY(anchor) < .02,
+        );
+        if (below.length === 1) {
+          notes.push('Check values printed on the following line against the original invoice.');
+          return below[0].text;
+        }
+      }
       if (name === 'pack') {
         const parts = continuations.filter((cell) => columnOf(cell) === name);
         if (parts.length > 1 && parts.every((cell, index) =>
