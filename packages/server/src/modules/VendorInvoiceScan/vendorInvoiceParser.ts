@@ -236,7 +236,17 @@ function readTable(page: ScanPage, pjp: boolean): VendorInvoiceLine[] {
     const codeCell = column === 'code' && vendorCode.test(line.text) &&
       (pjp ? /^[A-Z0-9][A-Z0-9./_-]{4,59}$/i.test(line.text) : /\d/.test(line.text));
     if ((monetaryCell || codeCell) && !anchors.some((anchor) => sameRow(anchor, line))) {
-      anchors.push(line);
+      const previous = anchors[anchors.length - 1];
+      const previousCode = previous && table.find((cell) =>
+        columnOf(cell) === 'code' && sameRow(previous, cell),
+      );
+      const wrappedCode = pjp && codeCell && previousCode &&
+        /[A-Z]/i.test(previousCode.text) && !/^\d{6}$/.test(line.text) &&
+        centerY(line) - centerY(previousCode) < .02 &&
+        Math.abs(line.x - previousCode.x) < .012 &&
+        !table.some((cell) => sameRow(line, cell) &&
+          ['unit', 'shipped', 'unitPrice', 'amount'].includes(columnOf(cell)));
+      if (!wrappedCode) anchors.push(line);
     }
   }
 
@@ -289,7 +299,19 @@ function readTable(page: ScanPage, pjp: boolean): VendorInvoiceLine[] {
     const description = continuations
       .filter((cell) => columnOf(cell) === 'description')
       .map((cell) => cell.text).join(' ');
-    const code = field('code', (value) => vendorCode.test(value) ? value : '', true);
+    let code = field('code', (value) => vendorCode.test(value) ? value : '', true);
+    const codeCells = continuations.filter((cell) => columnOf(cell) === 'code');
+    if (pjp && /[A-Z]/i.test(code) && codeCells.length > 1 && codeCells.length <= 3 &&
+      codeCells.every((cell, index) =>
+        /^[A-Z0-9./_-]+$/i.test(cell.text) &&
+        Math.abs(cell.x - codeCells[0].x) < .012 &&
+        (!index || centerY(cell) - centerY(codeCells[index - 1]) < .02))) {
+      const joined = codeCells.map((cell) => cell.text).join('');
+      if (vendorCode.test(joined) && code === codeCells[0].text) {
+        code = joined;
+        notes.push('Check the wrapped vendor code against the original invoice.');
+      }
+    }
     const pack = field('pack', (value) => value);
     const billingUnit = field('unit', (value) => {
       const unit = value.toUpperCase();

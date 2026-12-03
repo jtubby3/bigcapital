@@ -89,6 +89,41 @@ describe('vendor invoice extraction', () => {
     expect(scan.lines[1].attention).toMatch(/check.*original/i);
   });
 
+  it('keeps a wrapped printed vendor code in one product row without a PDF text layer', () => {
+    const page = invoice();
+    page.lines = page.lines.filter(line => !(line.y === .48 || line.y === .52));
+    page.lines.push(
+      cell('VBUB6', .037, .48), cell('URINAL SCREEN MANGO', .20, .48),
+      cell('10', .40, .48), cell('INP', .475, .48),
+      cell('2', .634, .48), cell('$26.20', .78, .48), cell('$52.40', .88, .48),
+      cell('704BIN', .037, .492), cell('30 DAYS DEODORIZER', .20, .492),
+      cell('P', .037, .504), cell('10 /BX', .20, .504),
+      cell('355403', .037, .525), cell('Cups', .20, .525),
+      cell('CS', .475, .525), cell('2', .634, .525),
+      cell('$63.40', .78, .525), cell('$126.80', .88, .525),
+    );
+    const scan = parseVendorInvoice([page]);
+    expect(scan.lines).toHaveLength(2);
+    expect(scan.lines[0]).toMatchObject({
+      code: 'VBUB6704BINP', description: 'URINAL SCREEN MANGO 30 DAYS DEODORIZER 10 /BX',
+      billingUnit: 'INP', shipped: '2', unitPrice: '26.20', amount: '52.40',
+    });
+    expect(scan.lines[0].attention).toMatch(/wrapped.*code/i);
+    expect(scan.lines[1]).toMatchObject({ code: '355403', shipped: '2' });
+  });
+
+  it('retains a separate product row when a nearby alphanumeric code has its own prices', () => {
+    const page = invoice();
+    page.lines = page.lines.filter(line => !(line.y === .48 || line.y === .52));
+    for (const [code, y] of [['AB123', .48], ['CD456', .492]] as const) {
+      page.lines.push(
+        cell(code, .037, y), cell('Paper product', .20, y), cell('CS', .475, y),
+        cell('1', .634, y), cell('$10.00', .78, y), cell('$10.00', .88, y),
+      );
+    }
+    expect(parseVendorInvoice([page]).lines.map(line => line.code)).toEqual(['AB123', 'CD456']);
+  });
+
   it('leaves unknown input editable without guessing ordered or item values', () => {
     const scan = parseVendorInvoice([{ page: 1, lines: [cell('Ordered: 8', .1, .2)] }]);
     expect(scan.lines).toEqual([]);
