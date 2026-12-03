@@ -648,7 +648,7 @@ function assess(
       if (
         field.label.confidence < CONFIDENCE &&
         !billingAddressLine.test(value) &&
-        !postalAddressLine.test(value)
+        !/\b[A-Z]{2}\s+\d{5}(?:-\d{4})?(?:\s|$)/i.test(value)
       )
         return false;
       if (

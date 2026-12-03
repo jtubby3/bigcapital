@@ -1179,9 +1179,13 @@ describe('corroboration from side-by-side printed addresses', () => {
     city.text = 'Albany NY 12201 U<.A';
     city.confidence = 0.036;
     expect(matchSlip([page], [target]).verified).toBe(true);
-    city.text = 'Albany NY 12202 USA';
     city.confidence = 0.92;
-    review([page], [target]);
+    for (const text of ['Albany NY 12202 USA', 'Albany NY 12202']) {
+      city.text = text;
+      review([page], [target]);
+    }
+    city.text = 'Albany NY 12201';
+    expect(matchSlip([page], [target]).verified).toBe(true);
     city.text = 'Albany NY 12201 USA';
     const conflicting = {
       ...page.lines[2],
