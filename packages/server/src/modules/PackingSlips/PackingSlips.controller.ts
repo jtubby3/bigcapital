@@ -59,6 +59,12 @@ export class PackingSlipsController {
   ) {
     return this.slips.getBatch(id, recheck === 'true');
   }
+  @Post('batches/:id/prepare-confirmation')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Prepare a regular batch from scan-only results' })
+  prepareConfirmation(@Param('id', ParseIntPipe) id: number) {
+    return this.slips.prepareConfirmationBatch(id);
+  }
   @Post('batches/:id/files')
   @HttpCode(200)
   @ApiConsumes('multipart/form-data')

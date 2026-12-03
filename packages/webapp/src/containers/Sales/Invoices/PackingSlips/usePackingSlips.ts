@@ -57,6 +57,8 @@ export interface BatchSummary {
   cancelled: boolean;
   createdAt?: string;
   scanOnly?: boolean;
+  confirmationBatchId?: number;
+  sourceScanBatchId?: number;
 }
 export interface ScanBatch extends BatchSummary {
   files: ScanFile[];

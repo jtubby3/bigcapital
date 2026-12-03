@@ -55,7 +55,8 @@ const PADDLE_REVIEW_PAGES = 2;
 
 const BATCH = 'packing_scan_batches',
   FILE = 'packing_scan_files',
-  SLIP = 'packing_scan_slips';
+  SLIP = 'packing_scan_slips',
+  CONFIRMATION_BATCH = 'packing_scan_confirmation_batches';
 const json = (value: any) =>
   typeof value === 'string' ? JSON.parse(value) : value;
 const unpack = (row: any) =>
@@ -138,6 +139,12 @@ export class PackingSlipsService {
     const rows=await this.db()(BATCH).select('*',this.db().raw('UNIX_TIMESTAMP(??) as ??',['createdAt','createdAtEpoch'])).orderBy('id','desc').limit(50);
     return rows.map(row=>this.batchView(row));
   }
+  private confirmationBatch(
+    filter: { scanBatchId: number } | { confirmationBatchId: number },
+    trx?: Knex.Transaction,
+  ) {
+    return (trx || this.db())(CONFIRMATION_BATCH).where(filter).first();
+  }
   private async batch(id: number, trx?: Knex.Transaction, lock = false) {
     const sql=trx||this.db();
     const q=sql(BATCH).select('*',sql.raw('UNIX_TIMESTAMP(??) as ??',['createdAt','createdAtEpoch'])).where({id});
@@ -211,6 +218,9 @@ export class PackingSlipsService {
   async getBatch(id: number, recheck = false) {
     await this.access();
     const batch = await this.batch(id);
+    const preparation = await this.confirmationBatch(
+      batch.scanOnly ? { scanBatchId: id } : { confirmationBatchId: id },
+    );
     const files = await this.db()(FILE).where({ batchId: id }).orderBy('id');
     const slips = await this.db()(SLIP)
       .where({ batchId: id, superseded: false })
@@ -223,6 +233,7 @@ export class PackingSlipsService {
     const invoiceMap = new Map(targets.filter(Boolean).map((i) => [i.id, i]));
     const hasReview =
       !batch.scanOnly &&
+      !preparation &&
       recheck &&
       slips.some((slip) => slip.status === 'review');
     const auto =
@@ -273,6 +284,10 @@ export class PackingSlipsService {
     }
     return {
       ...batch,
+      confirmationBatchId: batch.scanOnly
+        ? preparation?.confirmationBatchId
+        : undefined,
+      sourceScanBatchId: batch.scanOnly ? undefined : preparation?.scanBatchId,
       files: await Promise.all(
         files.map(async (file) => {
           const { id, name, status, error, pageCount } = file;
@@ -471,6 +486,112 @@ export class PackingSlipsService {
     });
     await this.enqueue(queuedId);
     return this.batch(batchId);
+  }
+  async prepareConfirmationBatch(id: number) {
+    await this.access(true);
+    const userId = this.cls.get('userId');
+    return this.db().transaction(async (trx) => {
+      const source = await this.batch(id, trx, true);
+      if (!source.scanOnly || source.cancelled)
+        throw new ConflictException('Choose a completed scan-only batch.');
+      const prepared = await this.confirmationBatch({ scanBatchId: id }, trx);
+      if (prepared) return this.batch(prepared.confirmationBatchId, trx);
+
+      const files = await trx(FILE).where({ batchId: id }).orderBy('id');
+      if (!files.length || files.some((file) => file.status !== 'ready'))
+        throw new ConflictException('All files must finish scanning first.');
+      const slips = (
+        await trx(SLIP)
+          .where({ batchId: id, superseded: false })
+          .orderBy('id')
+      ).map(unpack);
+      if (
+        !slips.length ||
+        slips.some(
+          (slip) =>
+            slip.status !== 'review' ||
+            slip.documentId ||
+            slip.invoiceId ||
+            slip.activeKey,
+        )
+      ) {
+        throw new ConflictException(
+          'The scan has no pending matches to prepare.',
+        );
+      }
+
+      const invoiceIds = [
+        ...new Set<number>(
+          slips
+            .filter(({ evidence }) => matchOutcome(evidence) === 'automatic')
+            .map(({ evidence }) => evidence.invoiceId),
+        ),
+      ];
+      const invoices = new Map(
+        (await this.matchedInvoices(invoiceIds, trx)).map((invoice) => [
+          invoice.id,
+          invoice,
+        ]),
+      );
+      const [batchId] = await trx(BATCH).insert({ userId, scanOnly: false });
+      const fileIds = new Map<number, number>();
+      for (const file of files) {
+        const [fileId] = await trx(FILE).insert({
+          batchId,
+          userId,
+          key: file.key,
+          name: file.name,
+          mime: file.mime,
+          contentHash: file.contentHash,
+          pageCount: file.pageCount,
+          pageData: JSON.stringify(unpack(file).pageData),
+          status: 'ready',
+        });
+        fileIds.set(file.id, fileId);
+      }
+      for (const slip of slips) {
+        let evidence: MatchResult = slip.evidence;
+        let fingerprint: string | undefined;
+        if (matchOutcome(evidence) === 'automatic') {
+          const candidate = evidence.candidates.find(
+            (entry) => entry.invoiceId === evidence.invoiceId,
+          );
+          const invoice = invoices.get(evidence.invoiceId);
+          if (
+            invoice?.eligible &&
+            candidate &&
+            candidate.invoiceNo === invoice.invoiceNo &&
+            candidate.customerName === invoice.customerName
+          ) {
+            fingerprint = invoiceFingerprint(invoice);
+          } else {
+            evidence = {
+              ...evidence,
+              verified: false,
+              invoiceId: undefined,
+              reasons: [
+                'Invoice details changed since the scan. Review before attaching.',
+                ...evidence.reasons,
+              ],
+            };
+          }
+        }
+        await trx(SLIP).insert({
+          batchId,
+          fileId: fileIds.get(slip.fileId),
+          pages: JSON.stringify(slip.pages),
+          evidence: JSON.stringify(evidence),
+          status: 'review',
+          identityHash: slip.identityHash,
+          invoiceFingerprint: fingerprint,
+        });
+      }
+      await trx(CONFIRMATION_BATCH).insert({
+        scanBatchId: id,
+        confirmationBatchId: batchId,
+      });
+      return this.batch(batchId, trx);
+    });
   }
   private jobId(organizationId: string, file: any) {
     return `packing-${hash(organizationId)}-${file.id}-${file.attempt}`;
@@ -724,6 +845,14 @@ export class PackingSlipsService {
       .withGraphFetched('[customer, entries.item]');
     return row ? this.mapInvoice(row) : undefined;
   }
+  private async matchedInvoices(ids: number[], trx: Knex.Transaction) {
+    if (!ids.length) return [];
+    const rows = await this.invoices()
+      .query(trx)
+      .whereIn('id', ids)
+      .withGraphFetched('[customer, entries.item]');
+    return rows.map((row) => this.mapInvoice(row));
+  }
   private async loadInvoices(
     trx?: Knex.Transaction,
     lock = false,
@@ -869,30 +998,42 @@ export class PackingSlipsService {
         if (!candidateRow)
           throw new NotFoundException('Invoice no longer exists.');
         const invoice = await this.loadInvoice(invoiceId, trx);
-        const invoices = fromMatchedRow
-          ? await this.loadInvoices(trx)
-          : [invoice].filter(Boolean);
-        if (!invoices)
-          throw new ConflictException(
-            'Automatic verification is unavailable. Review this slip manually.',
-          );
-        if (
-          !fromMatchedRow &&
-          expectedFingerprint !== invoiceFingerprint(invoice)
-        )
-          throw new ConflictException(
-            'Invoice details changed. Reload the candidate before confirming.',
-          );
         if (!invoice?.eligible)
           throw new ConflictException(
             'Choose a saved, finalized invoice. Draft invoices cannot receive packing slips.',
           );
-        const evidence = matchSlip(
-          (lockedFile.pageData as ScanPage[]).filter((p) =>
-            slip.pages.includes(p.page),
-          ),
-          invoices,
-        );
+        const preparedMatch =
+          fromMatchedRow &&
+          slip.invoiceFingerprint &&
+          (await this.confirmationBatch(
+            { confirmationBatchId: file.batchId },
+            trx,
+          ));
+        const fingerprint = preparedMatch
+          ? slip.invoiceFingerprint
+          : expectedFingerprint;
+        if (
+          (!fromMatchedRow || preparedMatch) &&
+          fingerprint !== invoiceFingerprint(invoice)
+        )
+          throw new ConflictException(
+            'Invoice details changed. Review this slip before confirming.',
+          );
+        const invoices = fromMatchedRow && !preparedMatch
+          ? await this.loadInvoices(trx)
+          : [invoice];
+        if (!invoices)
+          throw new ConflictException(
+            'Automatic verification is unavailable. Review this slip manually.',
+          );
+        const evidence = preparedMatch
+          ? slip.evidence
+          : matchSlip(
+              (lockedFile.pageData as ScanPage[]).filter((p) =>
+                slip.pages.includes(p.page),
+              ),
+              invoices,
+            );
         if (
           fromMatchedRow &&
           (!evidence.verified || evidence.invoiceId !== invoiceId)

@@ -134,6 +134,7 @@ export function PackingSlipsPage() {
     refetchIntervalInBackground: false,
   });
   const current = batch.data;
+  const confirmationBatchId = current?.confirmationBatchId;
   const reviewId = review?.id ?? requestedSlip;
   const selectedReview = current?.slips.find((slip) => slip.id === reviewId);
   const selectedFile = current?.files.find((file) => file.id === regroup?.id);
@@ -324,7 +325,41 @@ export function PackingSlipsPage() {
           <div className={styles.upload}>
             <h2>{id ? `Batch ${id}` : 'Start a scan batch'}</h2>
             {current?.scanOnly ? (
-              <p>Scan only. This batch checks invoice matches.</p>
+              <>
+                <p>Scan only. This batch checks invoice matches.</p>
+                {confirmationBatchId ? (
+                  <Button
+                    onClick={() => selectBatch(confirmationBatchId)}
+                  >
+                    Open confirmation batch
+                  </Button>
+                ) : (
+                  canEdit &&
+                  !current.cancelled &&
+                  current.slips.length > 0 &&
+                  current.files.every((file) => file.status === 'ready') && (
+                    <Button
+                      intent={Intent.PRIMARY}
+                      disabled={busy}
+                      onClick={() =>
+                        run(async () => {
+                          const prepared = await api.post<BatchSummary>(
+                            `/batches/${current.id}/prepare-confirmation`,
+                          );
+                          selectBatch(prepared.id);
+                        })
+                      }
+                    >
+                      Prepare for confirmation
+                    </Button>
+                  )
+                )}
+              </>
+            ) : current?.sourceScanBatchId ? (
+              <p>
+                Matches from scan-only Batch {current.sourceScanBatchId} are
+                ready for review and confirmation.
+              </p>
             ) : (
               <p>
                 A mixed PDF can contain multiple customers. Review page groups
@@ -376,7 +411,12 @@ export function PackingSlipsPage() {
                   <Button
                     disabled={busy || batch.isFetching}
                     onClick={() => {
-                      if (current.scanOnly || recheck || pending(current)) {
+                      if (
+                        current.scanOnly ||
+                        current.sourceScanBatchId ||
+                        recheck ||
+                        pending(current)
+                      ) {
                         batch.refetch();
                         return;
                       }

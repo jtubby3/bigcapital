@@ -29,6 +29,7 @@ function fixture() {
     access: jest.fn().mockResolvedValue(undefined),
     loadInvoices: async () => [invoice],
     loadInvoice: async () => invoice,
+    confirmationBatch: async () => undefined,
     authorization: { getAbilityForUser: async () => ({ can: () => true }) },
     slip: async () => slip,
     read: jest
@@ -278,83 +279,114 @@ describe('saved scan recovery', () => {
 });
 
 describe('attaching a verified match from its row', () => {
-  it('creates the invoice link after a user confirms a verified match', async () => {
-    const { service, slip } = fixture();
-    Object.assign(slip, {
-      status: 'review',
-      documentId: null,
-      pages: [1],
-      identityHash: 'page-one',
-      evidence: { verified: true, invoiceId: invoice.id },
-    });
-    const pageData = [
-      {
-        page: 1,
-        lines: ['Packing Slip', 'Invoice # 0001', 'Customer: Orchard Cafe'].map(
-          (text, index) => ({
-            text,
-            x: 0.1,
-            y: 0.1 + index * 0.06,
-            width: 0.3,
-            height: 0.02,
-            confidence: 0.99,
+  it.each(['ordinary', 'prepared', 'changed invoice', 'already attached'])(
+    'confirms a %s match only when it can safely create the link',
+    async (scenario) => {
+      const prepared = scenario !== 'ordinary';
+      const current =
+        scenario === 'changed invoice'
+          ? { ...invoice, referenceNo: 'updated' }
+          : invoice;
+      const { service, slip } = fixture();
+      Object.assign(slip, {
+        status: 'review',
+        documentId: null,
+        pages: [1],
+        identityHash: 'page-one',
+        invoiceFingerprint: prepared ? invoiceFingerprint(invoice) : undefined,
+        evidence: { verified: true, invoiceId: invoice.id },
+      });
+      const pageData = [
+        {
+          page: 1,
+          lines: prepared
+            ? []
+            : ['Packing Slip', 'Invoice # 0001', 'Customer: Orchard Cafe'].map(
+                (text, index) => ({
+                  text,
+                  x: 0.1,
+                  y: 0.1 + index * 0.06,
+                  width: 0.3,
+                  height: 0.02,
+                  confidence: 0.99,
+                }),
+              ),
+        },
+      ];
+      const insertLink = jest.fn();
+      const updateSlip = jest.fn();
+      const put = jest.fn().mockResolvedValue('attachment-key');
+      const trx = Object.assign(
+        (table: string) => ({
+          where: () => ({
+            whereNot: () => ({
+              first: async () =>
+                scenario === 'already attached' ? { id: 4 } : undefined,
+            }),
+            update: updateSlip,
           }),
-        ),
-      },
-    ];
-    const insertLink = jest.fn();
-    const updateSlip = jest.fn();
-    const put = jest.fn().mockResolvedValue('attachment-key');
-    const trx = Object.assign(
-      (table: string) => ({
-        where: () => ({
-          whereNot: () => ({ first: async () => undefined }),
-          update: updateSlip,
+          insert:
+            table === 'documents'
+              ? jest.fn().mockResolvedValue([42])
+              : insertLink,
         }),
-        insert:
-          table === 'documents'
-            ? jest.fn().mockResolvedValue([42])
-            : insertLink,
-      }),
-      { fn: { now: () => 'now' } },
-    );
-    Object.assign(service, {
-      file: async () => ({
-        id: 4,
-        batchId: 9,
-        status: 'ready',
-        key: 'source',
-        pageData,
-      }),
-      batch: async () => ({ id: 9, scanOnly: false, cancelled: false }),
-      native: { extract: async () => Buffer.from('packing slip pages') },
-      invoices: () => ({
-        query: () => ({ findById: () => ({ forUpdate: async () => invoice }) }),
-      }),
-      cls: { get: () => 3 },
-      db: () => ({ transaction: async (run) => run(trx) }),
-      put,
-    });
+        { fn: { now: () => 'now' } },
+      );
+      Object.assign(service, {
+        file: async () => ({
+          id: 4,
+          batchId: 9,
+          status: 'ready',
+          key: 'source',
+          pageData,
+        }),
+        batch: async () => ({ id: 9, scanOnly: false, cancelled: false }),
+        native: { extract: async () => Buffer.from('packing slip pages') },
+        invoices: () => ({
+          query: () => ({
+            findById: () => ({ forUpdate: async () => invoice }),
+          }),
+        }),
+        loadInvoice: async () => current,
+        confirmationBatch: async () =>
+          prepared ? { scanBatchId: 16 } : undefined,
+        cls: { get: () => 3 },
+        db: () => ({ transaction: async (run) => run(trx) }),
+        put,
+      });
 
-    await expect(
-      service.attachMatch(slip.id, invoice.id, slip.version),
-    ).resolves.toMatchObject({ status: 'attached' });
-    expect(put).toHaveBeenCalledTimes(1);
-    expect(insertLink).toHaveBeenCalledWith(
-      expect.objectContaining({
-        documentId: 42,
-        modelRef: 'SaleInvoice',
-        modelId: invoice.id,
-      }),
-    );
-    expect(updateSlip).toHaveBeenCalledWith(
-      expect.objectContaining({
-        status: 'attached',
-        confirmedBy: 'manual',
-        userId: 3,
-      }),
-    );
-  });
+      const confirmation = service.attachMatch(
+        slip.id,
+        invoice.id,
+        slip.version,
+      );
+      if (scenario === 'changed invoice' || scenario === 'already attached') {
+        if (scenario === 'changed invoice')
+          await expect(confirmation).rejects.toThrow('Invoice details changed');
+        else
+          await expect(confirmation).resolves.toEqual({ status: 'duplicate' });
+        expect(put).not.toHaveBeenCalled();
+        expect(insertLink).not.toHaveBeenCalled();
+        return;
+      }
+      await expect(confirmation).resolves.toMatchObject({ status: 'attached' });
+      expect(put).toHaveBeenCalledTimes(1);
+      expect(insertLink).toHaveBeenCalledWith(
+        expect.objectContaining({
+          documentId: 42,
+          modelRef: 'SaleInvoice',
+          modelId: invoice.id,
+        }),
+      );
+      expect(updateSlip).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: 'attached',
+          confirmedBy: 'manual',
+          userId: 3,
+        }),
+      );
+    },
+  );
 
   it.each(['attached', 'scan-only', 'different invoice', 'unverified'])(
     'does not read or attach pages for a %s row',
@@ -573,6 +605,95 @@ it('rechecks a pending page with PaddleOCR without writing or revisiting a confi
 });
 
 describe('fresh scan batches', () => {
+  it('prepares a separate batch from saved matches and reuses it on retry', async () => {
+    const { service } = fixture();
+    const source = { id: 16, scanOnly: true, cancelled: false };
+    const prepared = { id: 17, scanOnly: false, cancelled: false };
+    const files = [
+      {
+        id: 20,
+        status: 'ready',
+        key: 'original',
+        mime: 'application/pdf',
+        name: 'Scan.pdf',
+        contentHash: 'hash',
+        pageCount: 1,
+        pageData: JSON.stringify([{ page: 1, lines: [] }]),
+      },
+    ];
+    const evidence = {
+      verified: true,
+      invoiceId: 1,
+      candidates: [
+        {
+          invoiceId: 1,
+          invoiceNo: invoice.invoiceNo,
+          customerName: invoice.customerName,
+        },
+      ],
+    };
+    const slips = [
+      {
+        id: 22,
+        fileId: 20,
+        status: 'review',
+        identityHash: 'same-pages',
+        pages: '[1]',
+        evidence: JSON.stringify(evidence),
+      },
+    ];
+    const inserts = {
+      packing_scan_batches: jest.fn().mockResolvedValue([17]),
+      packing_scan_files: jest.fn().mockResolvedValue([21]),
+      packing_scan_slips: jest.fn(),
+      packing_scan_confirmation_batches: jest.fn(),
+    };
+    const put = jest.fn();
+    const trx = (table: string) => ({
+      where: () => ({
+        orderBy: async () => (table === 'packing_scan_files' ? files : slips),
+        first: async () =>
+          inserts.packing_scan_confirmation_batches.mock.calls[0]?.[0],
+      }),
+      insert: inserts[table],
+    });
+    Object.assign(service, {
+      batch: async (id: number) => (id === source.id ? source : prepared),
+      cls: { get: () => 3 },
+      db: () => ({ transaction: async (run) => run(trx) }),
+      matchedInvoices: async () => [invoice],
+      confirmationBatch: async () =>
+        inserts.packing_scan_confirmation_batches.mock.calls[0]?.[0],
+      put,
+    });
+
+    const result = await service.prepareConfirmationBatch(source.id);
+    expect(result).toEqual(prepared);
+    expect(inserts.packing_scan_files).toHaveBeenCalledWith(
+      expect.objectContaining({
+        batchId: 17,
+        key: 'original',
+        status: 'ready',
+      }),
+    );
+    expect(inserts.packing_scan_slips).toHaveBeenCalledWith(
+      expect.objectContaining({
+        fileId: 21,
+        batchId: 17,
+        status: 'review',
+        identityHash: 'same-pages',
+        invoiceFingerprint: invoiceFingerprint(invoice),
+      }),
+    );
+    expect(inserts.packing_scan_slips.mock.calls[0][0]).not.toHaveProperty(
+      'documentId',
+    );
+    expect(await service.prepareConfirmationBatch(source.id)).toEqual(prepared);
+    expect(inserts.packing_scan_batches).toHaveBeenCalledTimes(1);
+    expect(put).not.toHaveBeenCalled();
+    expect(service['read']).not.toHaveBeenCalled();
+  });
+
   it('queues the existing original as a new scan, including from a duplicate upload', async () => {
     const { service } = fixture();
     const original = {
