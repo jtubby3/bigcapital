@@ -92,11 +92,13 @@ function Check({
   checked,
   onChange,
   disabled,
+  describedBy,
 }: {
   children: ReactNode;
   checked: boolean;
   onChange: (checked: boolean) => void;
   disabled?: boolean;
+  describedBy?: string;
 }) {
   return (
     <label className={styles.check}>
@@ -105,6 +107,7 @@ function Check({
         checked={checked}
         onChange={(event) => onChange(event.target.checked)}
         disabled={disabled}
+        aria-describedby={describedBy}
       />
       <span>{children}</span>
     </label>
@@ -174,6 +177,7 @@ export function VendorScanReview({
   >({});
   const dirty = review !== saved.review;
   const stale = scan.version !== saved.version;
+  const stockHelpId = useId();
   const matchProgressId = useId();
   const suggestionsId = useId();
   const lineEditor = useRef<HTMLDivElement>(null);
@@ -836,10 +840,16 @@ export function VendorScanReview({
           <section className={styles.panel} aria-label="Review actions">
             <Check
               checked={review.receipt_checked}
+              describedBy={stockHelpId}
               onChange={(receipt_checked) => update({ receipt_checked })}
             >
-              I checked that this stock was not already recorded in Big Capital.
+              These goods still need to be added to Big Capital inventory.
             </Check>
+            <p id={stockHelpId}>
+              Uncheck this if you already entered these goods on a bill or in a
+              stock adjustment, or if you’re unsure. Preview the purchase to
+              review the quantities and costs before recording the bill.
+            </p>
             <div className={styles.actions}>
               <Button intent="primary" onClick={checkPurchase}>
                 Preview purchase

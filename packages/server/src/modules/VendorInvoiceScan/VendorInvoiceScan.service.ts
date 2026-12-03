@@ -250,8 +250,12 @@ export class VendorInvoiceScanService {
         });
         return;
       }
+      const current = await this.row(id);
+      if (current.version !== version || current.status !== 'processing') return;
       const review: Review = {
-        ...parsed, exchangeRate: '', receiptChecked: false,
+        ...parsed, exchangeRate: '',
+        // Telegram supplies a request key and asks for stock confirmation in chat.
+        receiptChecked: !current.requestKey,
         lines: parsed.lines.slice(0, 300).map(line => ({
           ...line, ...pageSources.get(line.page),
           confirmed: false, remember: false, casesPerUnit: '',
