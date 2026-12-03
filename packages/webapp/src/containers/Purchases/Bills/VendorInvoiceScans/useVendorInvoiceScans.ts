@@ -25,6 +25,10 @@ export interface Option {
   rate?: string | number;
 }
 
+export interface ItemSuggestion extends Option {
+  reason: string;
+}
+
 export interface ScanLine {
   code: string;
   description: string;

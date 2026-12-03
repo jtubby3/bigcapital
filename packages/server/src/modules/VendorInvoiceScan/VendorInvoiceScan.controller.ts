@@ -1,5 +1,5 @@
 import {
-  Body, Controller, Delete, Get, Param, ParseIntPipe, Post, Put, Query,
+  Body, Controller, Delete, Get, Header, Param, ParseIntPipe, Post, Put, Query,
   Res, UploadedFiles, UseInterceptors,
 } from '@nestjs/common';
 import { ApiConsumes, ApiTags } from '@nestjs/swagger';
@@ -72,6 +72,16 @@ export class VendorInvoiceScanController {
   @Put(':id')
   save(@Param('id', ParseIntPipe) id: number, @Body() body: { version: number; review: Review }) {
     return this.scans.save(id, body?.version, body?.review);
+  }
+
+  @Get(':id/suggestions')
+  @Header('Cache-Control', 'no-store')
+  suggestions(
+    @Param('id', ParseIntPipe) id: number,
+    @Query('code') code: string,
+    @Query('description') description: string,
+  ) {
+    return this.scans.suggestions(id, code, description);
   }
 
   @Get(':id/preview')

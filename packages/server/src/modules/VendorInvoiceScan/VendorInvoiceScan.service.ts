@@ -28,6 +28,7 @@ import { parseVendorInvoice, pjpMatches } from './vendorInvoiceParser';
 import { OptionKind, Review, Scan, ScanFileInput, VendorScanProgress } from './vendorScanTypes';
 import { emptyReview, normalizeReview } from './vendorScanReview';
 import { reconcileInvoice } from './vendorScanAccounting';
+import { descriptionWords, rankItemSuggestions } from './vendorScanSuggestions';
 
 export const VENDOR_SCAN_QUEUE = 'vendor-invoice-scan';
 export const VENDOR_SCAN_MAX_FILES = 10;
@@ -418,6 +419,35 @@ export class VendorInvoiceScanService {
       if (term) query.whereLike(label, `%${term}%`);
     }
     return query;
+  }
+
+  async suggestions(id: number, code: string, description: string) {
+    await this.access();
+    if ((await this.row(id)).status !== 'review') return [];
+    const itemCode = typeof code === 'string' ? code.trim().slice(0, 120) : '';
+    const itemDescription = typeof description === 'string' ? description.trim().slice(0, 1000) : '';
+    const catalog = () => this.db()('items')
+      .where({ type: 'inventory', purchasable: true, active: true })
+      .select('id', 'name', 'code', { description: 'purchaseDescription' });
+    const descriptionMatch = 'LOWER(??) LIKE ? OR LOWER(??) LIKE ?';
+    const terms = descriptionWords(itemDescription)
+      .sort((a, b) => b.length - a.length)
+      .slice(0, 8)
+      .map(word => ['name', `%${word}%`, 'purchaseDescription', `%${word}%`]);
+    const [byCode, byDescription] = await Promise.all([
+      itemCode ? catalog().where({ code: itemCode }).orderBy('id').limit(3) : [],
+      terms.length >= 2 ? catalog()
+        .where(builder => {
+          for (const term of terms) builder.orWhereRaw(descriptionMatch, term);
+        })
+        .orderByRaw(
+          terms.map(() => `CASE WHEN ${descriptionMatch} THEN 1 ELSE 0 END`).join(' + ') + ' DESC',
+          terms.flat(),
+        )
+        .orderBy('id').limit(250) : [],
+    ]);
+    const items = new Map([...byCode, ...byDescription].map(item => [item.id, item]));
+    return rankItemSuggestions([...items.values()], itemCode, itemDescription);
   }
 
   async preview(id: number) {

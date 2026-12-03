@@ -1,10 +1,19 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { Button, Callout, FormGroup, InputGroup } from '@blueprintjs/core';
+import {
+  Button,
+  ButtonGroup,
+  Callout,
+  FormGroup,
+  InputGroup,
+} from '@blueprintjs/core';
 import { Prompt } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
 import { VendorScanOptionPicker, Picker } from './VendorScanOptionPicker';
 import { VendorScanSource, PageSelection } from './VendorScanSource';
 import {
+  ItemSuggestion,
+  Option,
   PurchasePreview,
   Review,
   Scan,
@@ -148,7 +157,7 @@ export function VendorScanReview({
   busy: boolean;
   run: (action: () => Promise<void>) => Promise<void>;
 }) {
-  const { http } = useVendorScanApi();
+  const { http, key } = useVendorScanApi();
   const [saved, setSaved] = useState(scan);
   const [review, setReview] = useState(scan.review);
   const [preview, setPreview] = useState<PurchasePreview>();
@@ -165,7 +174,39 @@ export function VendorScanReview({
   >({});
   const dirty = review !== saved.review;
   const stale = scan.version !== saved.version;
+  const matchProgressId = useId();
+  const suggestionsId = useId();
+  const lineEditor = useRef<HTMLDivElement>(null);
+  const lineList = useRef<HTMLUListElement>(null);
   const line = review.lines[lineIndex];
+  const code = line?.code.trim() || '';
+  const description = line?.description.trim() || '';
+  const [search, setSearch] = useState({ code, description });
+  useEffect(() => {
+    const timeout = setTimeout(() => setSearch({ code, description }), 180);
+    return () => clearTimeout(timeout);
+  }, [code, description]);
+  const showSuggestions =
+    !busy && !stale && !line?.item_id && Boolean(code || description);
+  const searchCurrent =
+    search.code === code && search.description === description;
+  const suggestions = useQuery({
+    queryKey: [...key, 'suggestions', scan.id, search.code, search.description],
+    queryFn: async ({ signal }) =>
+      (
+        await http.get<ItemSuggestion[]>(`/${scan.id}/suggestions`, {
+          params: search,
+          signal,
+        })
+      ).data,
+    enabled: showSuggestions && searchCurrent,
+    staleTime: 60_000,
+    retry: false,
+  });
+  const savedLine = saved.review.lines[lineIndex];
+  const unsavedMatch =
+    line?.confirmed &&
+    (!savedLine?.confirmed || line.item_id !== savedLine.item_id);
 
   useEffect(() => {
     if (!dirty && stale) reset(scan);
@@ -211,6 +252,20 @@ export function VendorScanReview({
     }
   }
 
+  function stepLine(index: number) {
+    selectLine(index);
+    const list = lineList.current;
+    const entry = list?.children.item(index);
+    if (!list || !entry) return;
+    const listRect = list.getBoundingClientRect();
+    const entryRect = entry.getBoundingClientRect();
+    if (entryRect.top < listRect.top) {
+      list.scrollTop += entryRect.top - listRect.top;
+    } else if (entryRect.bottom > listRect.bottom) {
+      list.scrollTop += entryRect.bottom - listRect.bottom;
+    }
+  }
+
   function chooseVendor() {
     setPicker({
       kind: 'vendor',
@@ -238,20 +293,22 @@ export function VendorScanReview({
     });
   }
 
+  function selectItem(item: Option | null, confirmed: boolean) {
+    if (!item || item.id === line.item_id) return;
+    patchLine({
+      item_id: item.id,
+      item_name: item.name,
+      confirmed,
+      remember: false,
+      ...(line.item_id ? { cases_per_unit: '' } : {}),
+    });
+  }
+
   function chooseItem() {
     setPicker({
       kind: 'item',
       label: 'Choose inventory item',
-      choose: (item) => {
-        if (!item || item.id === line.item_id) return;
-        patchLine({
-          item_id: item.id,
-          item_name: item.name,
-          confirmed: false,
-          remember: false,
-          ...(line.item_id ? { cases_per_unit: '' } : {}),
-        });
-      },
+      choose: (item) => selectItem(item, false),
     });
   }
 
@@ -327,9 +384,12 @@ export function VendorScanReview({
           </Button>
         </Callout>
       )}
-      <h2>Review invoice</h2>
       {review.warnings.length > 0 && (
-        <Callout intent="warning" title="Check against the original invoice">
+        <Callout
+          className={styles.spaced}
+          intent="warning"
+          title="Check against the original invoice"
+        >
           <ul>
             {review.warnings.map((warning, index) => (
               <li key={index}>{warning}</li>
@@ -338,9 +398,322 @@ export function VendorScanReview({
         </Callout>
       )}
       <div className={styles.reviewLayout}>
+        <div className={styles.document}>
+          <VendorScanSource
+            scanId={scan.id}
+            files={scan.files}
+            selection={selection}
+            onSelect={setSelection}
+          />
+        </div>
         <fieldset className={styles.editor} disabled={busy || stale}>
-          <section className={styles.panel} aria-label="Invoice details">
-            <h3>Invoice details</h3>
+          <section className={styles.panel} aria-label="Invoice items">
+            <div className={styles.row}>
+              <h3>Invoice items</h3>
+              <div className={styles.row}>
+                <Button
+                  icon="add"
+                  onClick={() => {
+                    setLineIndex(review.lines.length);
+                    update({ lines: [...review.lines, makeLine()] });
+                  }}
+                >
+                  Add item line
+                </Button>
+                <Button
+                  disabled={!dirty}
+                  intent="primary"
+                  onClick={() =>
+                    run(async () => {
+                      await save();
+                    })
+                  }
+                >
+                  Save review
+                </Button>
+              </div>
+            </div>
+            {line ? (
+              <>
+                <div className={styles.progress}>
+                  <p id={matchProgressId}>
+                    {confirmed} of {review.lines.length} matches confirmed
+                  </p>
+                  <progress
+                    aria-labelledby={matchProgressId}
+                    value={confirmed}
+                    max={review.lines.length}
+                  />
+                </div>
+                <ul
+                  className={styles.lineList}
+                  aria-label="Invoice item lines"
+                  ref={lineList}
+                >
+                  {review.lines.map((entry, index) => (
+                    <li key={index}>
+                      <button
+                        type="button"
+                        aria-pressed={lineIndex === index}
+                        onClick={(event) => {
+                          selectLine(index);
+                          if (event.detail === 0) lineEditor.current?.focus();
+                        }}
+                      >
+                        <span>
+                          <strong>
+                            {entry.description || entry.code || 'New line'}
+                          </strong>
+                          {entry.code && entry.description && (
+                            <small>{entry.code}</small>
+                          )}
+                        </span>
+                        <span
+                          className={
+                            entry.confirmed && entry.item_id
+                              ? styles.confirmed
+                              : styles.lineStatus
+                          }
+                        >
+                          {entry.confirmed && entry.item_id
+                            ? 'Confirmed'
+                            : entry.item_id
+                              ? 'Review match'
+                              : 'Match needed'}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                <div
+                  className={styles.lineEditor}
+                  ref={lineEditor}
+                  role="group"
+                  aria-label="Selected invoice item"
+                  tabIndex={-1}
+                >
+                  <div className={styles.row}>
+                    <h4>
+                      Line {lineIndex + 1}
+                      {line.code && ` · ${line.code}`}
+                    </h4>
+                    <ButtonGroup>
+                      <Button
+                        small
+                        icon="chevron-left"
+                        aria-label="Previous item"
+                        disabled={lineIndex === 0}
+                        onClick={() => stepLine(lineIndex - 1)}
+                      />
+                      <Button
+                        small
+                        icon="chevron-right"
+                        aria-label="Next item"
+                        disabled={lineIndex === review.lines.length - 1}
+                        onClick={() => stepLine(lineIndex + 1)}
+                      />
+                    </ButtonGroup>
+                  </div>
+                  {line.attention && (
+                    <Callout className={styles.spaced} intent="warning">
+                      {line.attention}
+                    </Callout>
+                  )}
+                  {showSuggestions && (
+                    <section
+                      className={styles.suggestions}
+                      aria-labelledby={suggestionsId}
+                    >
+                      <h5 id={suggestionsId}>Suggested inventory items</h5>
+                      {!searchCurrent || suggestions.isPending ? (
+                        <p role="status">Finding suggestions…</p>
+                      ) : suggestions.isError ? (
+                        <p role="status">
+                          Suggestions are unavailable. You can still search
+                          inventory.
+                        </p>
+                      ) : suggestions.data?.length ? (
+                        <ul>
+                          {suggestions.data.map((item) => (
+                            <li key={item.id}>
+                              <div>
+                                <strong>{item.name}</strong>
+                                {item.code && <small>SKU {item.code}</small>}
+                                {item.description &&
+                                  item.description !== item.name && (
+                                    <small>{item.description}</small>
+                                  )}
+                                <small>{item.reason}</small>
+                              </div>
+                              <Button
+                                icon="tick"
+                                aria-label={`Confirm match for ${item.name}${item.code ? ` (SKU ${item.code})` : ''}`}
+                                onClick={() => {
+                                  selectItem(item, true);
+                                  lineEditor.current?.focus();
+                                }}
+                              >
+                                Confirm match
+                              </Button>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p>
+                          No suggestions found. Search inventory for this item.
+                        </p>
+                      )}
+                    </section>
+                  )}
+                  <SelectField
+                    label="inventory item"
+                    value={
+                      line.item_id && (line.item_name || `#${line.item_id}`)
+                    }
+                    onClick={chooseItem}
+                  />
+                  <Check
+                    checked={line.confirmed}
+                    disabled={!line.item_id}
+                    onChange={(confirmed) =>
+                      patchLine({
+                        confirmed,
+                        ...(!confirmed ? { remember: false } : {}),
+                      })
+                    }
+                  >
+                    Confirm product match
+                  </Check>
+                  <Check
+                    checked={!!line.remember}
+                    disabled={
+                      !line.confirmed || !line.code || !review.vendor_id
+                    }
+                    onChange={(remember) => patchLine({ remember })}
+                  >
+                    Remember this vendor code
+                  </Check>
+                  {unsavedMatch && <p>Save review to keep this match.</p>}
+                  <Input
+                    label="Vendor description"
+                    value={line.description}
+                    onChange={(description) =>
+                      patchLine({
+                        description,
+                        confirmed: false,
+                        remember: false,
+                      })
+                    }
+                  />
+                  <div className={styles.fields}>
+                    <Input
+                      label="Vendor product code"
+                      value={line.code}
+                      onChange={(code) =>
+                        patchLine({
+                          code,
+                          confirmed: false,
+                          remember: false,
+                          cases_per_unit: '',
+                        })
+                      }
+                    />
+                    <Input
+                      label="Billing unit"
+                      value={line.billing_unit}
+                      onChange={(billing_unit) =>
+                        patchLine({
+                          billing_unit,
+                          confirmed: false,
+                          cases_per_unit: '',
+                        })
+                      }
+                    />
+                    <Input
+                      label="Vendor pack"
+                      value={line.pack}
+                      onChange={(pack) =>
+                        patchLine({
+                          pack,
+                          confirmed: false,
+                          cases_per_unit: '',
+                        })
+                      }
+                    />
+                    <Input
+                      label="Shipped quantity"
+                      value={line.shipped}
+                      decimal
+                      onChange={(shipped) => patchLine({ shipped })}
+                    />
+                    <Input
+                      label="Price per vendor billing unit"
+                      value={line.unit_price}
+                      decimal
+                      onChange={(unit_price) => patchLine({ unit_price })}
+                    />
+                    <Input
+                      label="Invoice line amount"
+                      value={line.amount}
+                      decimal
+                      onChange={(amount) => patchLine({ amount })}
+                    />
+                    <Input
+                      label="Cases per vendor billing unit"
+                      value={line.cases_per_unit}
+                      decimal
+                      onChange={(cases_per_unit) =>
+                        patchLine({ cases_per_unit, confirmed: false })
+                      }
+                    />
+                  </div>
+                  {line.confirmed && !line.cases_per_unit && (
+                    <p className={styles.caseSummary}>
+                      Verify the case conversion before recording this purchase.
+                    </p>
+                  )}
+                  {values && (
+                    <p className={styles.caseSummary}>
+                      <strong>{values.quantity} cases</strong> ·{' '}
+                      {money(values.cost, review.currency)} per case
+                    </p>
+                  )}
+                  <Button
+                    minimal
+                    intent="danger"
+                    onClick={() => {
+                      const lines = review.lines.filter(
+                        (_, index) => index !== lineIndex,
+                      );
+                      update({ lines });
+                      setLineIndex(
+                        Math.max(0, Math.min(lineIndex, lines.length - 1)),
+                      );
+                    }}
+                  >
+                    Remove this line
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <p>
+                Check the original invoice and add any product lines that could
+                not be read.
+              </p>
+            )}
+          </section>
+          <details className={styles.disclosure}>
+            <summary>
+              Invoice details
+              <span className={styles.invoiceSummary}>
+                {[
+                  review.vendor_name,
+                  review.invoice_number && `#${review.invoice_number}`,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
+            </summary>
             <div className={styles.fields}>
               <SelectField
                 label="vendor"
@@ -459,174 +832,7 @@ export function VendorScanReview({
                 />
               )}
             </div>
-          </section>
-          <section className={styles.panel} aria-label="Invoice items">
-            <div className={styles.row}>
-              <h3>Invoice items</h3>
-              <Button
-                icon="add"
-                onClick={() => {
-                  setLineIndex(review.lines.length);
-                  update({ lines: [...review.lines, makeLine()] });
-                }}
-              >
-                Add item line
-              </Button>
-            </div>
-            {line ? (
-              <>
-                <p>
-                  {confirmed} of {review.lines.length} matches confirmed
-                </p>
-                <div className={styles.lineNav}>
-                  <Button
-                    icon="chevron-left"
-                    aria-label="Previous item"
-                    disabled={lineIndex === 0}
-                    onClick={() => selectLine(lineIndex - 1)}
-                  />
-                  <select
-                    className={styles.control}
-                    aria-label="Invoice item line"
-                    value={lineIndex}
-                    onChange={(event) => selectLine(Number(event.target.value))}
-                  >
-                    {review.lines.map((entry, index) => (
-                      <option key={index} value={index}>
-                        {`${index + 1}. ${entry.code || entry.description || 'New line'}${entry.confirmed ? ' · Confirmed' : ''}`}
-                      </option>
-                    ))}
-                  </select>
-                  <Button
-                    icon="chevron-right"
-                    aria-label="Next item"
-                    disabled={lineIndex === review.lines.length - 1}
-                    onClick={() => selectLine(lineIndex + 1)}
-                  />
-                </div>
-                {line.attention && (
-                  <Callout className={styles.spaced} intent="warning">
-                    {line.attention}
-                  </Callout>
-                )}
-                <div className={styles.fields}>
-                  <Input
-                    label="Vendor product code"
-                    value={line.code}
-                    onChange={(code) =>
-                      patchLine({
-                        code,
-                        confirmed: false,
-                        remember: false,
-                        cases_per_unit: '',
-                      })
-                    }
-                  />
-                  <Input
-                    label="Vendor description"
-                    value={line.description}
-                    onChange={(description) =>
-                      patchLine({ description, confirmed: false })
-                    }
-                  />
-                  <Input
-                    label="Billing unit"
-                    value={line.billing_unit}
-                    onChange={(billing_unit) =>
-                      patchLine({
-                        billing_unit,
-                        confirmed: false,
-                        cases_per_unit: '',
-                      })
-                    }
-                  />
-                  <Input
-                    label="Vendor pack"
-                    value={line.pack}
-                    onChange={(pack) =>
-                      patchLine({ pack, confirmed: false, cases_per_unit: '' })
-                    }
-                  />
-                  <Input
-                    label="Shipped quantity"
-                    value={line.shipped}
-                    decimal
-                    onChange={(shipped) => patchLine({ shipped })}
-                  />
-                  <Input
-                    label="Price per vendor billing unit"
-                    value={line.unit_price}
-                    decimal
-                    onChange={(unit_price) => patchLine({ unit_price })}
-                  />
-                  <Input
-                    label="Invoice line amount"
-                    value={line.amount}
-                    decimal
-                    onChange={(amount) => patchLine({ amount })}
-                  />
-                  <Input
-                    label="Cases per vendor billing unit"
-                    value={line.cases_per_unit}
-                    decimal
-                    onChange={(cases_per_unit) =>
-                      patchLine({ cases_per_unit, confirmed: false })
-                    }
-                  />
-                </div>
-                {values && (
-                  <p className={styles.caseSummary}>
-                    <strong>{values.quantity} cases</strong> ·{' '}
-                    {money(values.cost, review.currency)} per case
-                  </p>
-                )}
-                <SelectField
-                  label="item"
-                  value={line.item_id && (line.item_name || `#${line.item_id}`)}
-                  onClick={chooseItem}
-                />
-                <Check
-                  checked={line.confirmed}
-                  disabled={!line.item_id}
-                  onChange={(confirmed) =>
-                    patchLine({
-                      confirmed,
-                      ...(!confirmed ? { remember: false } : {}),
-                    })
-                  }
-                >
-                  Confirm product match
-                </Check>
-                <Check
-                  checked={!!line.remember}
-                  disabled={!line.confirmed || !line.code || !review.vendor_id}
-                  onChange={(remember) => patchLine({ remember })}
-                >
-                  Remember this vendor code
-                </Check>
-                <Button
-                  minimal
-                  intent="danger"
-                  onClick={() => {
-                    const lines = review.lines.filter(
-                      (_, index) => index !== lineIndex,
-                    );
-                    update({ lines });
-                    setLineIndex(
-                      Math.max(0, Math.min(lineIndex, lines.length - 1)),
-                    );
-                  }}
-                >
-                  Remove this line
-                </Button>
-              </>
-            ) : (
-              <p>
-                Check the original invoice and add any product lines that could
-                not be read.
-              </p>
-            )}
-          </section>
+          </details>
           <section className={styles.panel} aria-label="Review actions">
             <Check
               checked={review.receipt_checked}
@@ -635,16 +841,6 @@ export function VendorScanReview({
               I checked that this stock was not already recorded in Big Capital.
             </Check>
             <div className={styles.actions}>
-              <Button
-                disabled={!dirty}
-                onClick={() =>
-                  run(async () => {
-                    await save();
-                  })
-                }
-              >
-                Save review
-              </Button>
               <Button intent="primary" onClick={checkPurchase}>
                 Preview purchase
               </Button>
@@ -734,12 +930,6 @@ export function VendorScanReview({
             </section>
           )}
         </fieldset>
-        <VendorScanSource
-          scanId={scan.id}
-          files={scan.files}
-          selection={selection}
-          onSelect={setSelection}
-        />
       </div>
       {picker && (
         <VendorScanOptionPicker

@@ -82,7 +82,6 @@ function TelegramPanel({
     <section className={styles.panel} aria-label="Telegram connection">
       <div className={styles.row}>
         <div>
-          <h2>Telegram</h2>
           {connection.isError ? (
             <p role="alert">{scanError(connection.error)}</p>
           ) : paired ? (
@@ -339,6 +338,7 @@ function VendorScanWorkspace({
   const [busy, setBusy] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<number>();
   const running = useRef(false);
+  const recentScans = useRef<HTMLDetailsElement>(null);
   const [error, setError] = useState('');
   const [selection, setSelection] = useState<PageSelection>();
   const lists = useQuery({
@@ -363,6 +363,7 @@ function VendorScanWorkspace({
     history.push({ pathname, search: scanId ? `?scan=${scanId}` : '' });
     setError('');
     setSelection(undefined);
+    if (recentScans.current) recentScans.current.open = false;
   }
   function saveScan(value: Scan) {
     const queryKey = [...key, 'scan', value.id];
@@ -424,158 +425,170 @@ function VendorScanWorkspace({
             recording a bill.
           </p>
         </div>
-        {id && canEdit && (
-          <Button icon="add" disabled={busy} onClick={() => openScan()}>
-            New scan
-          </Button>
-        )}
+        <div className={styles.toolbar}>
+          <details ref={recentScans} className={styles.recentScans}>
+            <summary>Recent scans</summary>
+            <div className={styles.historyMenu}>
+              <div className={styles.row}>
+                <h2>Recent scans</h2>
+                <Button
+                  icon="refresh"
+                  minimal
+                  aria-label="Refresh recent scans"
+                  disabled={lists.isFetching}
+                  onClick={() => {
+                    void lists.refetch();
+                    if (id) void scanQuery.refetch();
+                  }}
+                />
+              </div>
+              {lists.isPending && <Spinner size={20} />}
+              {lists.isError && (
+                <Callout intent="danger">{scanError(lists.error)}</Callout>
+              )}
+              {lists.data?.length === 0 && <p>New scans appear here.</p>}
+              <div className={styles.history}>
+                {lists.data?.map((entry) => (
+                  <Button
+                    key={entry.id}
+                    alignText="left"
+                    active={entry.id === id}
+                    aria-current={entry.id === id ? 'page' : undefined}
+                    disabled={busy}
+                    onClick={() => openScan(entry.id)}
+                  >
+                    <strong>{entry.name || `Scan #${entry.id}`}</strong>
+                    <small>{STATUS[entry.status]}</small>
+                  </Button>
+                ))}
+              </div>
+            </div>
+          </details>
+          {id && canEdit && (
+            <Button
+              intent="primary"
+              icon="add"
+              disabled={busy}
+              onClick={() => openScan()}
+            >
+              New scan
+            </Button>
+          )}
+        </div>
       </div>
       {error && (
         <Callout intent="danger" role="alert">
           {error}
         </Callout>
       )}
-      <div className={styles.layout}>
-        <aside className={styles.panel} aria-label="Recent invoices">
-          <div className={styles.row}>
-            <h2>Recent scans</h2>
-            <Button
-              icon="refresh"
-              minimal
-              aria-label="Refresh recent scans"
-              disabled={lists.isFetching}
-              onClick={() => {
-                void lists.refetch();
-                if (id) void scanQuery.refetch();
-              }}
-            />
-          </div>
-          {lists.isPending && <Spinner size={20} />}
-          {lists.isError && (
-            <Callout intent="danger">{scanError(lists.error)}</Callout>
-          )}
-          {lists.data?.length === 0 && <p>New scans appear here.</p>}
-          <div className={styles.history}>
-            {lists.data?.map((entry) => (
-              <Button
-                key={entry.id}
-                alignText="left"
-                active={entry.id === id}
-                aria-current={entry.id === id ? 'page' : undefined}
-                disabled={busy}
-                onClick={() => openScan(entry.id)}
+      <div className={styles.content}>
+        {!id && canEdit && (
+          <ScanUpload upload={upload} busy={busy} progress={uploadProgress} />
+        )}
+        {!id && !canEdit && <p>Select a recent scan to view it.</p>}
+        {id && scanQuery.isPending && <Spinner size={24} />}
+        {scanQuery.isError && (
+          <Callout intent="danger" role="alert">
+            {scanError(scanQuery.error)}
+          </Callout>
+        )}
+        {scan && (
+          <section
+            className={showEditor ? styles.review : styles.panel}
+            aria-label="Invoice scan"
+          >
+            <div className={styles.scanHeader}>
+              <h2>{scan.name || `Scan #${scan.id}`}</h2>
+              <Tag
+                intent={
+                  scan.status === 'posted'
+                    ? 'success'
+                    : scan.status === 'failed'
+                      ? 'danger'
+                      : 'none'
+                }
               >
-                <strong>{entry.name || `Scan #${entry.id}`}</strong>
-                <small>{STATUS[entry.status]}</small>
-              </Button>
-            ))}
-          </div>
-        </aside>
-        <div className={styles.content}>
-          {!id && canEdit && (
-            <ScanUpload upload={upload} busy={busy} progress={uploadProgress} />
-          )}
-          {!id && !canEdit && <p>Select a recent scan to view it.</p>}
-          {id && scanQuery.isPending && <Spinner size={24} />}
-          {scanQuery.isError && (
-            <Callout intent="danger" role="alert">
-              {scanError(scanQuery.error)}
-            </Callout>
-          )}
-          {scan && (
-            <section className={styles.panel} aria-label="Invoice scan">
-              <div className={styles.row}>
-                <h2>{scan.name || `Scan #${scan.id}`}</h2>
-                <Tag
-                  intent={
-                    scan.status === 'posted'
-                      ? 'success'
-                      : scan.status === 'failed'
-                        ? 'danger'
-                        : 'none'
-                  }
-                >
-                  {STATUS[scan.status]}
-                </Tag>
-              </div>
-              {scan.error && (
-                <Callout
-                  intent={scan.status === 'failed' ? 'danger' : 'warning'}
-                >
-                  {scan.error}
-                </Callout>
-              )}
-              {pending(scan) && <ScanProgress scan={scan} />}
-              <div className={styles.actions}>
-                {canEdit &&
-                  (pending(scan) ||
-                    scan.status === 'failed' ||
-                    scan.status === 'cancelled') && (
-                    <Button
-                      disabled={busy}
-                      onClick={() =>
-                        run(async () => {
-                          const { data } = await http.post<Scan>(
-                            `/${id}/retry`,
-                            { version: scan.version },
-                          );
-                          saveScan(data);
-                        })
-                      }
-                    >
-                      Retry scan
-                    </Button>
-                  )}
-                {canEdit && (pending(scan) || scan.status === 'failed') && (
+                {STATUS[scan.status]}
+              </Tag>
+            </div>
+            {scan.error && (
+              <Callout intent={scan.status === 'failed' ? 'danger' : 'warning'}>
+                {scan.error}
+              </Callout>
+            )}
+            {pending(scan) && <ScanProgress scan={scan} />}
+            <div className={styles.actions}>
+              {canEdit &&
+                (pending(scan) ||
+                  scan.status === 'failed' ||
+                  scan.status === 'cancelled') && (
                   <Button
                     disabled={busy}
                     onClick={() =>
                       run(async () => {
-                        const { data } = await http.post<Scan>(
-                          `/${id}/cancel`,
-                          { version: scan.version },
-                        );
+                        const { data } = await http.post<Scan>(`/${id}/retry`, {
+                          version: scan.version,
+                        });
                         saveScan(data);
                       })
                     }
                   >
-                    Cancel scan
+                    Retry scan
                   </Button>
                 )}
-                {!!scan.bill_id && (
-                  <Button
-                    intent="primary"
-                    onClick={() => openBill(scan.bill_id!)}
-                  >
-                    Open bill #{scan.bill_id}
-                  </Button>
-                )}
-              </div>
-              {showEditor ? (
-                <VendorScanReview
-                  key={scan.id}
-                  scan={{ ...scan, review: showEditor }}
-                  onChange={saveScan}
-                  onRefresh={() => {
-                    void scanQuery.refetch();
-                  }}
-                  openBill={openBill}
-                  busy={busy || !canEdit}
-                  run={run}
-                />
-              ) : (
-                <VendorScanSource
-                  key={scan.id}
-                  scanId={scan.id}
-                  files={scan.files || []}
-                  selection={selection}
-                  onSelect={setSelection}
-                />
+              {canEdit && (pending(scan) || scan.status === 'failed') && (
+                <Button
+                  disabled={busy}
+                  onClick={() =>
+                    run(async () => {
+                      const { data } = await http.post<Scan>(`/${id}/cancel`, {
+                        version: scan.version,
+                      });
+                      saveScan(data);
+                    })
+                  }
+                >
+                  Cancel scan
+                </Button>
               )}
-            </section>
-          )}
-          {canEdit && <TelegramPanel busy={busy} run={run} />}
-        </div>
+              {!!scan.bill_id && (
+                <Button
+                  intent="primary"
+                  onClick={() => openBill(scan.bill_id!)}
+                >
+                  Open bill #{scan.bill_id}
+                </Button>
+              )}
+            </div>
+            {showEditor ? (
+              <VendorScanReview
+                key={scan.id}
+                scan={{ ...scan, review: showEditor }}
+                onChange={saveScan}
+                onRefresh={() => {
+                  void scanQuery.refetch();
+                }}
+                openBill={openBill}
+                busy={busy || !canEdit}
+                run={run}
+              />
+            ) : (
+              <VendorScanSource
+                key={scan.id}
+                scanId={scan.id}
+                files={scan.files || []}
+                selection={selection}
+                onSelect={setSelection}
+              />
+            )}
+          </section>
+        )}
+        {canEdit && (
+          <details className={styles.disclosure}>
+            <summary>Telegram connection</summary>
+            <TelegramPanel busy={busy} run={run} />
+          </details>
+        )}
       </div>
       <BillDrawer name={DRAWERS.BILL_DETAILS} />
     </main>

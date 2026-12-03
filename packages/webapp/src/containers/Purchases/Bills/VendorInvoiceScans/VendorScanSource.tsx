@@ -33,7 +33,14 @@ export function VendorScanSource({
   if (!file) return null;
   return (
     <section className={styles.source} aria-label="Original invoice">
-      <h3>Original invoice</h3>
+      <div className={styles.row}>
+        <h3>Original invoice</h3>
+        {preview.url && (
+          <Button icon="zoom-in" onClick={() => setZoom(true)} small>
+            Enlarge page
+          </Button>
+        )}
+      </div>
       {files.length > 1 ? (
         <select
           className={styles.control}
@@ -49,11 +56,9 @@ export function VendorScanSource({
             </option>
           ))}
         </select>
-      ) : (
-        <p>{file.name}</p>
-      )}
+      ) : null}
       {count > 0 && (
-        <div className={styles.actions}>
+        <div className={styles.sourcePages}>
           <Button
             icon="chevron-left"
             aria-label="Previous source page"
