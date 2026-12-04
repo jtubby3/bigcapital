@@ -32,6 +32,8 @@ jobs:
         run: pnpm --filter @bigcapital/webapp run typecheck
       - name: Packing-slip UI interaction checks
         run: node packages/webapp/src/containers/Sales/Invoices/PackingSlips/PackingSlipsPage.selfcheck.cjs
+      - name: Invoice opening focus checks
+        run: node packages/webapp/src/containers/Sales/Invoices/InvoiceForm/InvoiceItemsEntriesEditorField.selfcheck.cjs
       - name: Server tests
         run: pnpm --filter @bigcapital/server exec jest --runInBand
       - name: Shared financial/PDF tests

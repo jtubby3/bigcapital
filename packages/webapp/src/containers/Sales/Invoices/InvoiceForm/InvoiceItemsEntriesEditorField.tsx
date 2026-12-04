@@ -14,7 +14,7 @@ import { TaxType } from '@/interfaces/TaxRates';
  * Invoice items entries editor field.
  */
 export function InvoiceItemsEntriesEditorField() {
-  const { items, taxRates } = useInvoiceFormContext();
+  const { items, taxRates, isNewMode } = useInvoiceFormContext();
 
   return (
     <FastField
@@ -30,6 +30,7 @@ export function InvoiceItemsEntriesEditorField() {
       }: FieldProps<any[], InvoiceFormValues>) => (
         <>
           <ItemsEntriesTable
+            autoFocus={isNewMode}
             showTotalQuantity
             value={value}
             onChange={(entries) => {
