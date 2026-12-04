@@ -25,7 +25,11 @@ import { SaleInvoice } from '../SaleInvoices/models/SaleInvoice';
 import { TenantModelProxy } from '../System/models/TenantBaseModel';
 import { AuthorizationGuard } from '../Roles/Authorization.guard';
 import { LocalPackingScan } from './LocalPackingScan';
-import { analyzePages, matchSlip } from './packingSlipMatching';
+import {
+  analyzePages,
+  matchSlip,
+  readInvoiceNumberConfidence,
+} from './packingSlipMatching';
 import {
   addPaddleSuggestions,
   verifyScanOnlyMatches,
@@ -241,6 +245,7 @@ export class PackingSlipsService {
       batch.scanOnly ? { scanBatchId: id } : { confirmationBatchId: id },
     );
     const files = await this.db()(FILE).where({ batchId: id }).orderBy('id');
+    const savedPages = new Map<number, ScanPage[]>();
     const slips = await this.db()(SLIP)
       .where({ batchId: id, superseded: false })
       .orderBy('id');
@@ -347,7 +352,7 @@ export class PackingSlipsService {
             proposals.find(
               (proposal) => proposal.pages.join(',') === slip.pages.join(','),
             );
-          const evidence = group
+          let evidence = group
             ? group.result
             : proposals
               ? {
@@ -360,6 +365,17 @@ export class PackingSlipsService {
                   ],
                 }
               : slip.evidence;
+          if (evidence && evidence.invoiceNumberConfidence == null) {
+            if (!savedPages.has(slip.fileId))
+              savedPages.set(slip.fileId, unpack(file)?.pageData || []);
+            const confidence = readInvoiceNumberConfidence(
+              (savedPages.get(slip.fileId) || []).filter((page) =>
+                slip.pages.includes(page.page),
+              ),
+            );
+            if (confidence !== undefined)
+              evidence = { ...evidence, invoiceNumberConfidence: confidence };
+          }
           return {
             id: slip.id,
             fileId: slip.fileId,
