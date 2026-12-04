@@ -1248,3 +1248,67 @@ describe('corroboration from side-by-side printed addresses', () => {
     );
   });
 });
+
+describe('invoice-number OCR confidence', () => {
+  test('reports the actual number reading without mixing in customer confidence', () => {
+    const scan = primary();
+    scan.lines[1].confidence = 0.934;
+    scan.lines[2].confidence = 0.3;
+    expect(matchSlip([scan], [invoice()])).toMatchObject({
+      verified: true,
+      invoiceNumberConfidence: 0.934,
+    });
+  });
+  test('uses the weaker reading when number label and value are separate', () => {
+    const scan = page(['PACKING SLIP', 'Invoice No:', 'INV-00017/A']);
+    scan.lines[1].confidence = 0.98;
+    scan.lines[2].confidence = 0.923;
+    expect(matchSlip([scan], [invoice()])).toMatchObject({
+      verified: true,
+      invoiceNumberConfidence: 0.923,
+    });
+  });
+  test('uses the weakest invoice reading across complete continuation pages', () => {
+    const one = page([
+      'PACKING SLIP',
+      'Invoice No: INV-00017/A',
+      'Page 1 of 2',
+    ]);
+    const two = page(
+      ['PACKING SLIP CONTINUED', 'Invoice No: INV-00017/A', 'Page 2 of 2'],
+      2,
+    );
+    one.lines[1].confidence = 0.98;
+    two.lines[1].confidence = 0.91;
+    expect(analyzePages([one, two], [invoice()])).toMatchObject([
+      {
+        pages: [1, 2],
+        result: { verified: true, invoiceNumberConfidence: 0.91 },
+      },
+    ]);
+  });
+  test('keeps the real low reading on a slip that still needs review', () => {
+    const scan = primary();
+    scan.lines[1].confidence = 0.45;
+    expect(matchSlip([scan], [invoice()])).toMatchObject({
+      verified: false,
+      invoiceNumberConfidence: 0.45,
+    });
+  });
+  test('a clear OCR reading never overrides a conflicting customer', () => {
+    expect(
+      matchSlip([primary('INV-00017/A', 'Ocean Bakery')], [invoice()]),
+    ).toMatchObject({ verified: false, invoiceNumberConfidence: 0.99 });
+  });
+  test('does not invent a number confidence when matching by other evidence', () => {
+    expect(
+      matchSlip([fallback()], [invoice()]).invoiceNumberConfidence,
+    ).toBeUndefined();
+  });
+  test('does not invent a reading for an empty invoice label', () => {
+    expect(
+      matchSlip([page(['PACKING SLIP', 'Invoice No:'])], [invoice()])
+        .invoiceNumberConfidence,
+    ).toBeUndefined();
+  });
+});

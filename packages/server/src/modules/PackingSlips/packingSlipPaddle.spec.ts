@@ -71,7 +71,12 @@ test('uses the same invoice number and corrected shipping block as a manual sugg
   expect(await retry(reader)).toMatchObject([
     {
       pages: [11],
-      result: { verified: true, invoiceId: 17, paddleSuggestion: true },
+      result: {
+        verified: true,
+        invoiceId: 17,
+        paddleSuggestion: true,
+        invoiceNumberConfidence: 0.99,
+      },
     },
   ]);
   expect(reader).toHaveBeenCalledWith(11, [

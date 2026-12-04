@@ -878,3 +878,42 @@ describe('fresh scan batches', () => {
     expect(loadInvoices).not.toHaveBeenCalled();
   });
 });
+
+describe('exact suggested invoice lookup', () => {
+  test('loads the exact ID and returns its current confirmation fingerprint', async () => {
+    const service = fixture().service as any;
+    service.loadInvoice = jest.fn().mockResolvedValue(invoice);
+    expect(await service.candidate(1)).toEqual({
+      ...invoice,
+      fingerprint: invoiceFingerprint(invoice),
+    });
+    expect(service.access).toHaveBeenCalled();
+    expect(service.loadInvoice).toHaveBeenCalledWith(1);
+  });
+  test('checks permission before loading an invoice', async () => {
+    const service = fixture().service as any;
+    service.access = jest
+      .fn()
+      .mockRejectedValue(new Error('permission revoked'));
+    service.loadInvoice = jest.fn();
+    await expect(service.candidate(1)).rejects.toThrow('permission revoked');
+    expect(service.loadInvoice).not.toHaveBeenCalled();
+  });
+  test('rejects a deleted or inaccessible suggested invoice', async () => {
+    const service = fixture().service as any;
+    service.loadInvoice = jest.fn().mockResolvedValue(undefined);
+    await expect(service.candidate(1)).rejects.toThrow(
+      'Invoice no longer exists.',
+    );
+  });
+  test('returns draft eligibility without allowing an attachment', async () => {
+    const service = fixture().service as any;
+    service.loadInvoice = jest
+      .fn()
+      .mockResolvedValue({ ...invoice, eligible: false });
+    expect(await service.candidate(1)).toMatchObject({
+      id: 1,
+      eligible: false,
+    });
+  });
+});

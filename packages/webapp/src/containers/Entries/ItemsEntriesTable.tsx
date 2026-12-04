@@ -21,6 +21,7 @@ import { useFeatureCan } from '@/hooks/state';
 import { useUncontrolled } from '@/hooks/useUncontrolled';
 
 interface ItemsEntriesTableProps {
+  autoFocus?: boolean;
   initialValue?: ItemEntry[];
   showTotalQuantity?: boolean;
   value?: ItemEntry[];
@@ -63,7 +64,10 @@ export function ItemsEntriesTable(props: ItemsEntriesTableProps) {
         handleChange,
       }}
     >
-      <ItemEntriesTableRoot showTotalQuantity={props.showTotalQuantity} />
+      <ItemEntriesTableRoot
+        showTotalQuantity={props.showTotalQuantity}
+        autoFocus={props.autoFocus}
+      />
     </ItemEntriesTableProvider>
   );
 }
@@ -74,8 +78,10 @@ export function ItemsEntriesTable(props: ItemsEntriesTableProps) {
  */
 function ItemEntriesTableRoot({
   showTotalQuantity,
+  autoFocus = true,
 }: {
   showTotalQuantity?: boolean;
+  autoFocus?: boolean;
 }) {
   const {
     localValue,
@@ -142,7 +148,7 @@ function ItemEntriesTableRoot({
         errors: errors || [],
         updateData: handleUpdateData,
         removeRow: handleRemoveRow,
-        autoFocus: ['itemId', 0],
+        autoFocus: autoFocus ? ['itemId', 0] : undefined,
         currencyCode,
       }}
     />

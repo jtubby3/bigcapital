@@ -841,6 +841,12 @@ export class PackingSlipsService {
       throw error;
     }
   }
+  async candidate(id: number) {
+    await this.access();
+    const invoice = await this.loadInvoice(id);
+    if (!invoice) throw new NotFoundException('Invoice no longer exists.');
+    return { ...invoice, fingerprint: invoiceFingerprint(invoice) };
+  }
   async candidates(search = '') {
     await this.access();
     const query = this.invoices()
