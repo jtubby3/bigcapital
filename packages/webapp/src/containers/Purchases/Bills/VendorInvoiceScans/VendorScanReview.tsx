@@ -180,9 +180,6 @@ export function VendorScanReview({
   const [picker, setPicker] = useState<Picker>();
   const [selection, setSelection] = useState<PageSelection>();
   const [lineIndex, setLineIndex] = useState(0);
-  const [removedLines, setRemovedLines] = useState<
-    { line: ScanLine; index: number }[]
-  >([]);
   const [names, setNames] = useState<
     Partial<
       Record<
@@ -207,7 +204,11 @@ export function VendorScanReview({
     return () => clearTimeout(timeout);
   }, [code, description]);
   const showSuggestions =
-    !busy && !stale && !line?.item_id && Boolean(code || description);
+    !busy &&
+    !stale &&
+    !line?.removed &&
+    !line?.item_id &&
+    Boolean(code || description);
   const searchCurrent =
     search.code === code && search.description === description;
   const suggestions = useQuery({
@@ -225,6 +226,7 @@ export function VendorScanReview({
   });
   const savedLine = saved.review.lines[lineIndex];
   const unsavedMatch =
+    !line?.removed &&
     line?.confirmed &&
     (!savedLine?.confirmed || line.item_id !== savedLine.item_id);
 
@@ -246,7 +248,6 @@ export function VendorScanReview({
     setReview(value.review);
     setPreview(undefined);
     setNames({});
-    setRemovedLines([]);
     setLineIndex((index) =>
       Math.min(index, Math.max(value.review.lines.length - 1, 0)),
     );
@@ -273,30 +274,12 @@ export function VendorScanReview({
     }
   }
 
-  function removeLine(index: number) {
-    const removed = review.lines[index];
-    if (!removed) return;
-    const lines = review.lines.filter((_, position) => position !== index);
-    setRemovedLines((current) => [...current, { line: removed, index }]);
-    update({ lines });
-    selectLine(
-      Math.max(
-        0,
-        Math.min(lineIndex - Number(index < lineIndex), lines.length - 1),
+  function toggleRemoval(index: number) {
+    update({
+      lines: review.lines.map((entry, position) =>
+        position === index ? { ...entry, removed: !entry.removed } : entry,
       ),
-      lines,
-    );
-  }
-
-  function undoRemoval() {
-    const removed = removedLines[removedLines.length - 1];
-    if (!removed) return;
-    const lines = [...review.lines];
-    const index = Math.min(removed.index, lines.length);
-    lines.splice(index, 0, removed.line);
-    update({ lines });
-    setRemovedLines((current) => current.slice(0, -1));
-    selectLine(index, lines);
+    });
   }
 
   function stepLine(index: number) {
@@ -382,7 +365,6 @@ export function VendorScanReview({
     });
     setSaved(data);
     setReview(data.review);
-    setRemovedLines([]);
     onChange(data);
     return data;
   }
@@ -414,8 +396,10 @@ export function VendorScanReview({
   }
 
   const values = line && caseValues(line);
+  const activeLines = review.lines.filter((entry) => !entry.removed);
+  const removedCount = review.lines.length - activeLines.length;
   const confirmed = review.lines.filter(
-    (entry) => entry.confirmed && entry.item_id,
+    (entry) => !entry.removed && entry.confirmed && entry.item_id,
   ).length;
   return (
     <>
@@ -482,29 +466,23 @@ export function VendorScanReview({
               </div>
             </div>
             {dirty && <p className={styles.draftHint}>Unsaved changes</p>}
-            {removedLines.length > 0 && (
-              <div className={styles.removalNotice}>
-                <span role="status">
-                  {removedLines.length === 1
-                    ? '1 line removed.'
-                    : `${removedLines.length} lines removed.`}{' '}
-                  Save review to keep the change.
-                </span>
-                <Button icon="undo" onClick={undoRemoval}>
-                  Undo
-                </Button>
-              </div>
+            {removedCount > 0 && (
+              <p className={styles.draftHint}>
+                {removedCount} {removedCount === 1 ? 'line is' : 'lines are'}{' '}
+                marked removed and excluded from the purchase. Use Undo removal
+                on a row to restore it.
+              </p>
             )}
             {line ? (
               <>
                 <div className={styles.progress}>
                   <p id={matchProgressId}>
-                    {confirmed} of {review.lines.length} matches confirmed
+                    {confirmed} of {activeLines.length} matches confirmed
                   </p>
                   <progress
                     aria-labelledby={matchProgressId}
                     value={confirmed}
-                    max={review.lines.length}
+                    max={Math.max(1, activeLines.length)}
                   />
                 </div>
                 <ul
@@ -513,7 +491,10 @@ export function VendorScanReview({
                   ref={lineList}
                 >
                   {review.lines.map((entry, index) => (
-                    <li key={index}>
+                    <li
+                      key={index}
+                      className={entry.removed ? styles.removedLine : undefined}
+                    >
                       <button
                         type="button"
                         className={styles.selectLine}
@@ -537,25 +518,31 @@ export function VendorScanReview({
                         </span>
                         <span
                           className={
-                            entry.confirmed && entry.item_id
-                              ? styles.confirmed
-                              : styles.lineStatus
+                            entry.removed
+                              ? styles.lineStatus
+                              : entry.confirmed && entry.item_id
+                                ? styles.confirmed
+                                : styles.lineStatus
                           }
                         >
-                          {entry.confirmed && entry.item_id
-                            ? 'Confirmed'
-                            : entry.item_id
-                              ? 'Review'
-                              : 'Unmatched'}
+                          {entry.removed
+                            ? 'Removed'
+                            : entry.confirmed && entry.item_id
+                              ? 'Confirmed'
+                              : entry.item_id
+                                ? 'Review'
+                                : 'Unmatched'}
                         </span>
                       </button>
                       <Button
                         minimal
-                        icon="trash"
-                        intent="danger"
-                        aria-label={`Remove line ${index + 1}${entry.code ? ` · ${entry.code}` : ''}`}
-                        onClick={() => removeLine(index)}
-                      />
+                        icon={entry.removed ? 'undo' : 'trash'}
+                        intent={entry.removed ? 'none' : 'danger'}
+                        aria-label={`${entry.removed ? 'Undo removal of' : 'Remove'} line ${index + 1}${entry.code ? ` · ${entry.code}` : ''}`}
+                        onClick={() => toggleRemoval(index)}
+                      >
+                        {entry.removed ? 'Undo removal' : undefined}
+                      </Button>
                     </li>
                   ))}
                 </ul>
@@ -573,12 +560,12 @@ export function VendorScanReview({
                     </h4>
                     <div className={styles.actions}>
                       <Button
-                        icon="trash"
-                        intent="danger"
+                        icon={line.removed ? 'undo' : 'trash'}
+                        intent={line.removed ? 'none' : 'danger'}
                         minimal
-                        onClick={() => removeLine(lineIndex)}
+                        onClick={() => toggleRemoval(lineIndex)}
                       >
-                        Remove line
+                        {line.removed ? 'Undo removal' : 'Remove line'}
                       </Button>
                       <ButtonGroup>
                         <Button
@@ -598,180 +585,193 @@ export function VendorScanReview({
                       </ButtonGroup>
                     </div>
                   </div>
-                  <p className={styles.selectedDescription}>
-                    {line.description || 'New invoice line'}
-                  </p>
-                  {line.attention && (
-                    <Callout className={styles.spaced} intent="warning">
-                      {line.attention}
-                    </Callout>
+                  {line.removed && (
+                    <p role="status">
+                      Removed from this purchase. Undo removal to include it
+                      again.
+                    </p>
                   )}
-                  {showSuggestions && (
-                    <section
-                      className={styles.suggestions}
-                      aria-labelledby={suggestionsId}
-                    >
-                      <h5 id={suggestionsId}>Suggested inventory items</h5>
-                      {!searchCurrent || suggestions.isPending ? (
-                        <p role="status">Finding suggestions…</p>
-                      ) : suggestions.isError ? (
-                        <p role="status">
-                          Suggestions are unavailable. You can still search
-                          inventory.
-                        </p>
-                      ) : suggestions.data?.length ? (
-                        <ul>
-                          {suggestions.data.map((item) => (
-                            <li key={item.id}>
-                              <div>
-                                <strong>{item.name}</strong>
-                                {item.code && <small>SKU {item.code}</small>}
-                                {item.description &&
-                                  item.description !== item.name && (
-                                    <small>{item.description}</small>
-                                  )}
-                                <small>{item.reason}</small>
-                              </div>
-                              <Button
-                                icon="tick"
-                                aria-label={`Confirm match for ${item.name}${item.code ? ` (SKU ${item.code})` : ''}`}
-                                onClick={() => {
-                                  selectItem(item, true);
-                                  lineEditor.current?.focus();
-                                }}
-                              >
-                                Confirm match
-                              </Button>
-                            </li>
-                          ))}
-                        </ul>
-                      ) : (
-                        <p>
-                          No suggestions found. Search inventory for this item.
-                        </p>
-                      )}
-                    </section>
-                  )}
-                  <SelectField
-                    label="Inventory item"
-                    value={
-                      line.item_id && (line.item_name || `#${line.item_id}`)
-                    }
-                    onClick={chooseItem}
-                  />
-                  <Check
-                    checked={line.confirmed}
-                    disabled={!line.item_id}
-                    onChange={(confirmed) =>
-                      patchLine({
-                        confirmed,
-                        ...(!confirmed ? { remember: false } : {}),
-                      })
-                    }
+                  <fieldset
+                    disabled={!!line.removed}
+                    className={styles.lineFields}
                   >
-                    Confirm product match
-                  </Check>
-                  <Check
-                    checked={!!line.remember}
-                    disabled={
-                      !line.confirmed || !line.code || !review.vendor_id
-                    }
-                    onChange={(remember) => patchLine({ remember })}
-                  >
-                    Remember this vendor code
-                  </Check>
-                  {unsavedMatch && <p>Save review to keep this match.</p>}
-                  <h5 className={styles.groupHeading}>Quantity and cost</h5>
-                  <div className={styles.fields}>
-                    <Input
-                      label="Shipped quantity"
-                      value={line.shipped}
-                      decimal
-                      onChange={(shipped) => patchLine({ shipped })}
-                    />
-                    <Input
-                      label="Price per vendor billing unit"
-                      value={line.unit_price}
-                      decimal
-                      onChange={(unit_price) => patchLine({ unit_price })}
-                    />
-                    <Input
-                      label="Invoice line amount"
-                      value={line.amount}
-                      decimal
-                      onChange={(amount) => patchLine({ amount })}
-                    />
-                    <Input
-                      label="Cases per vendor billing unit"
-                      value={line.cases_per_unit}
-                      decimal
-                      onChange={(cases_per_unit) =>
-                        patchLine({ cases_per_unit, confirmed: false })
+                    <p className={styles.selectedDescription}>
+                      {line.description || 'New invoice line'}
+                    </p>
+                    {line.attention && (
+                      <Callout className={styles.spaced} intent="warning">
+                        {line.attention}
+                      </Callout>
+                    )}
+                    {showSuggestions && (
+                      <section
+                        className={styles.suggestions}
+                        aria-labelledby={suggestionsId}
+                      >
+                        <h5 id={suggestionsId}>Suggested inventory items</h5>
+                        {!searchCurrent || suggestions.isPending ? (
+                          <p role="status">Finding suggestions…</p>
+                        ) : suggestions.isError ? (
+                          <p role="status">
+                            Suggestions are unavailable. You can still search
+                            inventory.
+                          </p>
+                        ) : suggestions.data?.length ? (
+                          <ul>
+                            {suggestions.data.map((item) => (
+                              <li key={item.id}>
+                                <div>
+                                  <strong>{item.name}</strong>
+                                  {item.code && <small>SKU {item.code}</small>}
+                                  {item.description &&
+                                    item.description !== item.name && (
+                                      <small>{item.description}</small>
+                                    )}
+                                  <small>{item.reason}</small>
+                                </div>
+                                <Button
+                                  icon="tick"
+                                  aria-label={`Confirm match for ${item.name}${item.code ? ` (SKU ${item.code})` : ''}`}
+                                  onClick={() => {
+                                    selectItem(item, true);
+                                    lineEditor.current?.focus();
+                                  }}
+                                >
+                                  Confirm match
+                                </Button>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p>
+                            No suggestions found. Search inventory for this
+                            item.
+                          </p>
+                        )}
+                      </section>
+                    )}
+                    <SelectField
+                      label="Inventory item"
+                      value={
+                        line.item_id && (line.item_name || `#${line.item_id}`)
                       }
+                      onClick={chooseItem}
                     />
-                  </div>
-                  <details className={styles.vendorDetails}>
-                    <summary>Vendor item details</summary>
-                    <Input
-                      label="Vendor description"
-                      multiline
-                      value={line.description}
-                      onChange={(description) =>
+                    <Check
+                      checked={line.confirmed}
+                      disabled={!line.item_id}
+                      onChange={(confirmed) =>
                         patchLine({
-                          description,
-                          confirmed: false,
-                          remember: false,
+                          confirmed,
+                          ...(!confirmed ? { remember: false } : {}),
                         })
                       }
-                    />
+                    >
+                      Confirm product match
+                    </Check>
+                    <Check
+                      checked={!!line.remember}
+                      disabled={
+                        !line.confirmed || !line.code || !review.vendor_id
+                      }
+                      onChange={(remember) => patchLine({ remember })}
+                    >
+                      Remember this vendor code
+                    </Check>
+                    {unsavedMatch && <p>Save review to keep this match.</p>}
+                    <h5 className={styles.groupHeading}>Quantity and cost</h5>
                     <div className={styles.fields}>
                       <Input
-                        label="Vendor product code"
-                        value={line.code}
-                        onChange={(code) =>
-                          patchLine({
-                            code,
-                            confirmed: false,
-                            remember: false,
-                            cases_per_unit: '',
-                          })
-                        }
+                        label="Shipped quantity"
+                        value={line.shipped}
+                        decimal
+                        onChange={(shipped) => patchLine({ shipped })}
                       />
                       <Input
-                        label="Billing unit"
-                        value={line.billing_unit}
-                        onChange={(billing_unit) =>
-                          patchLine({
-                            billing_unit,
-                            confirmed: false,
-                            cases_per_unit: '',
-                          })
-                        }
+                        label="Price per vendor billing unit"
+                        value={line.unit_price}
+                        decimal
+                        onChange={(unit_price) => patchLine({ unit_price })}
                       />
                       <Input
-                        label="Vendor pack"
-                        value={line.pack}
-                        onChange={(pack) =>
-                          patchLine({
-                            pack,
-                            confirmed: false,
-                            cases_per_unit: '',
-                          })
+                        label="Invoice line amount"
+                        value={line.amount}
+                        decimal
+                        onChange={(amount) => patchLine({ amount })}
+                      />
+                      <Input
+                        label="Cases per vendor billing unit"
+                        value={line.cases_per_unit}
+                        decimal
+                        onChange={(cases_per_unit) =>
+                          patchLine({ cases_per_unit, confirmed: false })
                         }
                       />
                     </div>
-                  </details>
-                  {line.confirmed && !line.cases_per_unit && (
-                    <p className={styles.caseSummary}>
-                      Verify the case conversion before recording this purchase.
-                    </p>
-                  )}
-                  {values && (
-                    <p className={styles.caseSummary}>
-                      <strong>{values.quantity} cases</strong> ·{' '}
-                      {money(values.cost, review.currency)} per case
-                    </p>
-                  )}
+                    <details className={styles.vendorDetails}>
+                      <summary>Vendor item details</summary>
+                      <Input
+                        label="Vendor description"
+                        multiline
+                        value={line.description}
+                        onChange={(description) =>
+                          patchLine({
+                            description,
+                            confirmed: false,
+                            remember: false,
+                          })
+                        }
+                      />
+                      <div className={styles.fields}>
+                        <Input
+                          label="Vendor product code"
+                          value={line.code}
+                          onChange={(code) =>
+                            patchLine({
+                              code,
+                              confirmed: false,
+                              remember: false,
+                              cases_per_unit: '',
+                            })
+                          }
+                        />
+                        <Input
+                          label="Billing unit"
+                          value={line.billing_unit}
+                          onChange={(billing_unit) =>
+                            patchLine({
+                              billing_unit,
+                              confirmed: false,
+                              cases_per_unit: '',
+                            })
+                          }
+                        />
+                        <Input
+                          label="Vendor pack"
+                          value={line.pack}
+                          onChange={(pack) =>
+                            patchLine({
+                              pack,
+                              confirmed: false,
+                              cases_per_unit: '',
+                            })
+                          }
+                        />
+                      </div>
+                    </details>
+                    {line.confirmed && !line.cases_per_unit && (
+                      <p className={styles.caseSummary}>
+                        Verify the case conversion before recording this
+                        purchase.
+                      </p>
+                    )}
+                    {values && (
+                      <p className={styles.caseSummary}>
+                        <strong>{values.quantity} cases</strong> ·{' '}
+                        {money(values.cost, review.currency)} per case
+                      </p>
+                    )}
+                  </fieldset>
                 </div>
               </>
             ) : (
@@ -962,7 +962,7 @@ export function VendorScanReview({
                     <dt>Total cases</dt>
                     <dd>
                       {Number(
-                        review.lines
+                        activeLines
                           .reduce(
                             (sum, entry) =>
                               sum + (caseValues(entry)?.quantity || 0),

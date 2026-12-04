@@ -42,6 +42,7 @@ export interface ScanLine {
   attention?: string;
   item_id?: number | null;
   item_name?: string;
+  removed?: boolean;
   confirmed: boolean;
   remember?: boolean;
   cases_per_unit: string;

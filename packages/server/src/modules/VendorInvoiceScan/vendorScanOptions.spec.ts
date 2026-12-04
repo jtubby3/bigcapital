@@ -48,8 +48,17 @@ describe('vendor scan item options SQL', () => {
           'inventory',
           '%cup%',
           '%cup%',
+          '%cup%',
           50,
         ]);
+        expect(generated.sql).not.toContain('utf8_bin');
+        expect(generated.sql).toContain('or `PURCHASE_DESCRIPTION` like ?');
+        await service.options(kind, 'cup', 50);
+        expect(generated.sql).toContain('offset ?');
+        expect(generated.bindings.slice(-2)).toEqual([50, 50]);
+        await expect(service.options(kind, '', -1)).rejects.toMatchObject({
+          status: 400,
+        });
         if (kind === 'charge') {
           expect(generated.sql).toContain('not `TYPE` = ?');
           expect(generated.sql).toContain('`COST_ACCOUNT_ID` is not null');

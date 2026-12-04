@@ -382,17 +382,6 @@
   opacity: 0.85;
 }
 
-.removalNotice {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 10px;
-  margin-top: 12px;
-  border: 1px solid var(--color-app-shell-divider, #8a9ba866);
-  border-radius: 4px;
-}
-
 .groupHeading {
   font-size: 13px;
   margin: 18px 0 8px;
@@ -597,4 +586,31 @@
   .sourceImage img {
     max-height: 40dvh;
   }
+}
+
+.removedLine {
+  grid-template-columns: minmax(0, 1fr) auto !important;
+
+  .selectLine .itemText {
+    opacity: 0.65;
+  }
+
+  .itemText strong {
+    text-decoration: line-through;
+  }
+}
+
+.lineFields {
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+
+.pickerFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
 }

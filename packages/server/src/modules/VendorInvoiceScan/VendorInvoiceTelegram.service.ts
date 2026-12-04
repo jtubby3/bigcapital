@@ -849,45 +849,50 @@ export class VendorInvoiceTelegram
           : 'check conversion';
       detail = [
         `Product ${i + 1} of ${review.lines.length}`,
+        item.removed && 'Removed from this purchase. Use Undo removal to restore it.',
         `Vendor line: ${compact(item.code, 45)} ${compact(item.description, 240)}`,
         item.pack && `Pack: ${compact(item.pack)}`,
-        `Your item: ${compact(item.itemName || 'Choose an item')} ${item.confirmed ? '(confirmed)' : ''}`,
+        `Your item: ${compact(item.itemName || 'Choose an item')} ${item.removed ? '(removed)' : item.confirmed ? '(confirmed)' : ''}`,
         `Shipped: ${compact(item.shipped || '?', 20)} ${compact(item.billingUnit, 20)} · ${cases} cases`,
         `Cost per case: ${compact(review.currency, 3)} ${caseCost}`,
         item.attention && `Review: ${compact(item.attention, 250)}`,
       ]
         .filter(Boolean)
         .join('\n');
-      buttons.push(
-        [
-          this.button(state, 'Confirm item', this.action(scan, 'confirm', i)),
-          this.button(
-            state,
-            'Change item',
-            this.action(scan, 'search', i, { field: 'item' }),
-          ),
-        ],
-        [
-          this.button(
-            state,
-            'Edit quantity/cost',
-            this.action(scan, 'amounts', i),
-          ),
-          this.button(
-            state,
-            'Edit vendor line',
-            this.action(scan, 'lineFields', i),
-          ),
-        ],
-      );
-      if (item.confirmed && item.itemId && item.code && review.vendorId) {
-        buttons.push([
-          this.button(
-            state,
-            'Remember this match',
-            this.action(scan, 'remember', i),
-          ),
-        ]);
+      if (!item.removed) {
+        buttons.push(
+          [
+            this.button(state, 'Confirm item', this.action(scan, 'confirm', i)),
+            this.button(
+              state,
+              'Change item',
+              this.action(scan, 'search', i, { field: 'item' }),
+            ),
+          ],
+          [
+            this.button(
+              state,
+              'Edit quantity/cost',
+              this.action(scan, 'amounts', i),
+            ),
+            this.button(
+              state,
+              'Edit vendor line',
+              this.action(scan, 'lineFields', i),
+            ),
+          ],
+        );
+        if (item.confirmed && item.itemId && item.code && review.vendorId) {
+          buttons.push([
+            this.button(
+              state,
+              'Remember this match',
+              this.action(scan, 'remember', i),
+            ),
+          ]);
+        }
+      } else {
+        buttons.push([this.button(state, 'Undo removal', this.action(scan, 'remove', i))]);
       }
       const nav: Button[] = [];
       if (i > 0)
@@ -966,6 +971,7 @@ export class VendorInvoiceTelegram
     const lines = review.lines
       .slice(current * size, (current + 1) * size)
       .map((item) => {
+        if (item.removed) return `${compact(item.itemName || item.description, 80)} · Removed`;
         const factor = Number(item.casesPerUnit);
         const cases =
           item.shipped && factor > 0
@@ -1342,7 +1348,7 @@ export class VendorInvoiceTelegram
         return;
       case 'remove':
         if (!item) return;
-        review.lines.splice(i, 1);
+        item.removed = !item.removed;
         break;
       default:
         return;

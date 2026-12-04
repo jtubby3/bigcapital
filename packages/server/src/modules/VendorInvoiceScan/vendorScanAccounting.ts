@@ -31,7 +31,7 @@ export function reconcileInvoice(review: Review) {
   if (!/^[A-Z]{3}$/.test(review.currency)) issues.push('Enter the invoice currency.');
   if (!exchangeRate) issues.push('Enter a positive exchange rate.');
   if (!review.receiptChecked) issues.push('Confirm the stock has not already been recorded.');
-  if (!review.lines.length) issues.push('Add at least one inventory line.');
+  if (!review.lines.some(line => !line.removed)) issues.push('Add at least one inventory line.');
   if (shipping === null || tax === null || discount === null || total === null) {
     issues.push('Review all charges and enter the invoice total.');
   }
@@ -39,6 +39,7 @@ export function reconcileInvoice(review: Review) {
   if (tax > 0n && !review.taxRateId) issues.push('Choose the purchase tax rate.');
   let merchandise = 0n;
   for (const [index, line] of review.lines.entries()) {
+    if (line.removed) continue;
     const label = `Line ${index + 1}:`;
     const shipped = scaled(line.shipped, 3);
     const rate = scaled(line.unitPrice, 5);

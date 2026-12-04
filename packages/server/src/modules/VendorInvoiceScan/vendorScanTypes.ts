@@ -11,6 +11,7 @@ export interface ReviewLine {
   attention?: string;
   itemId?: number | null;
   itemName?: string;
+  removed?: boolean;
   confirmed: boolean;
   remember: boolean;
   casesPerUnit: string;

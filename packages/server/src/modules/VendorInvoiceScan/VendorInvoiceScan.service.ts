@@ -299,7 +299,7 @@ export class VendorInvoiceScanService {
       .whereIn('codeHash', review.lines.filter(line => line.code).map(line => hash(line.code)));
     const items = await sql('items').where({ type: 'inventory', purchasable: true }).select('id', 'name', 'code');
     for (const line of review.lines) {
-      if (line.itemId || !line.code) continue;
+      if (line.removed || line.itemId || !line.code) continue;
       const match = mappings.find(mapping => mapping.code === line.code);
       const seed = this.isPjp(vendor.displayName) && Object.prototype.hasOwnProperty.call(pjpMatches, line.code) ? pjpMatches[line.code] : null;
       const candidates = items.filter(item => match ? item.id === match.itemId : seed &&
@@ -369,9 +369,10 @@ export class VendorInvoiceScanService {
         }
       }
       const items = await trx('items').where({ type: 'inventory', purchasable: true })
-        .whereIn('id', [...new Set(review.lines.map(line => line.itemId).filter(Boolean))]).select('id', 'name');
+        .whereIn('id', [...new Set(review.lines.filter(line => !line.removed).map(line => line.itemId).filter(Boolean))]).select('id', 'name');
       const toRemember = new Map<string, Review['lines'][number]>();
       for (const line of review.lines) {
+        if (line.removed) continue;
         const item = items.find(item => item.id === line.itemId);
         if (line.itemId && !item) throw new BadRequestException('Select an existing purchasable inventory item.');
         if (item) line.itemName = item.name;
@@ -400,7 +401,7 @@ export class VendorInvoiceScanService {
     return this.get(id);
   }
 
-  async options(kind: OptionKind, search = '') {
+  async options(kind: OptionKind, search = '', offset = 0) {
     await this.access();
     const sql = this.db();
     const ability = await this.auth.getAbilityForUser();
@@ -412,17 +413,18 @@ export class VendorInvoiceScanService {
     if (!Object.prototype.hasOwnProperty.call(names, kind)) throw new BadRequestException('Invalid search type.');
     const [table, label, subject] = names[kind];
     if (!ability.can('View', subject)) return [];
+    if (!Number.isSafeInteger(offset) || offset < 0) throw new BadRequestException('Invalid options offset.');
     const term = typeof search === 'string' ? search.trim().slice(0, 100) : '';
-    const query = sql(table).orderBy(label).limit(50).select('id', { name: label });
+    const query = sql(table).orderBy(label).orderBy('id').limit(50).offset(offset).select('id', { name: label });
     if (kind === 'item' || kind === 'charge') {
       query.where({ purchasable: true }).select({ description: 'purchaseDescription' }, 'code', { cost: 'costPrice', sellPrice: 'sellPrice' });
       if (kind === 'item') query.where({ type: 'inventory' });
       else query.whereNot({ type: 'inventory' }).whereNotNull('costAccountId');
-      if (term) query.where(builder => builder.whereLike(label, `%${term}%`).orWhereLike('code', `%${term}%`));
+      if (term) query.where(builder => builder.whereILike(label, `%${term}%`).orWhereILike('code', `%${term}%`).orWhereILike('purchaseDescription', `%${term}%`));
     } else {
       if (kind === 'vendor') query.where({ contactService: 'vendor', active: true });
       if (kind === 'tax') query.where({ active: true }).select('rate');
-      if (term) query.whereLike(label, `%${term}%`);
+      if (term) query.whereILike(label, `%${term}%`);
     }
     return query;
   }
@@ -514,7 +516,7 @@ export class VendorInvoiceScanService {
     const items = await (lock ? itemQuery.forUpdate() : itemQuery);
     const shippingId = Number(review.shipping) > 0 ? review.shippingItemId : null;
     for (const line of review.lines) {
-      if (line.itemId && !items.some(item => item.id === line.itemId && item.type === 'inventory' && item.purchasable)) {
+      if (!line.removed && line.itemId && !items.some(item => item.id === line.itemId && item.type === 'inventory' && item.purchasable)) {
         issues.push('One or more inventory items are missing, invalid, or no longer purchasable.');
         break;
       }

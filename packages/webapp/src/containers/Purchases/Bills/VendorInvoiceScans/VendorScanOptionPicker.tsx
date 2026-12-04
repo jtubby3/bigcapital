@@ -6,7 +6,7 @@ import {
   InputGroup,
   Spinner,
 } from '@blueprintjs/core';
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery } from '@tanstack/react-query';
 import {
   Option,
   OptionKind,
@@ -36,17 +36,21 @@ export function VendorScanOptionPicker({
     const timeout = setTimeout(() => setQuery(search.trim()), 180);
     return () => clearTimeout(timeout);
   }, [search]);
-  const options = useQuery({
+  const options = useInfiniteQuery({
     queryKey: [...key, 'options', picker.kind, query],
-    queryFn: async ({ signal }) =>
+    initialPageParam: 0,
+    queryFn: async ({ signal, pageParam }) =>
       (
         await http.get<Option[]>('/options', {
           signal,
-          params: { kind: picker.kind, search: query },
+          params: { kind: picker.kind, search: query, offset: pageParam },
         })
       ).data,
+    getNextPageParam: (lastPage, pages) =>
+      lastPage.length === 50 ? pages.length * 50 : undefined,
     retry: false,
   });
+  const rows = options.data?.pages.flat() || [];
   function choose(option: Option | null) {
     picker.choose(option);
     onClose();
@@ -66,7 +70,7 @@ export function VendorScanOptionPicker({
           leftIcon="search"
           placeholder={
             picker.kind === 'item' || picker.kind === 'charge'
-              ? 'Search by name or code'
+              ? 'Search by name, code or description'
               : 'Search by name'
           }
           autoFocus
@@ -79,7 +83,7 @@ export function VendorScanOptionPicker({
             {scanError(options.error)}
           </Callout>
         )}
-        {search.trim() === query && options.data?.length === 0 && (
+        {search.trim() === query && rows.length === 0 && !options.isPending && (
           <p>No matches found.</p>
         )}
         <div className={styles.options}>
@@ -89,7 +93,7 @@ export function VendorScanOptionPicker({
             </Button>
           )}
           {search.trim() === query &&
-            options.data?.map((option) => (
+            rows.map((option) => (
               <Button
                 alignText="left"
                 key={option.id}
@@ -104,6 +108,32 @@ export function VendorScanOptionPicker({
               </Button>
             ))}
         </div>
+        {search.trim() === query && rows.length > 0 && (
+          <div className={styles.pickerFooter}>
+            <span>
+              {rows.length}{' '}
+              {picker.kind === 'item'
+                ? rows.length === 1
+                  ? 'item'
+                  : 'items'
+                : rows.length === 1
+                  ? 'result'
+                  : 'results'}{' '}
+              loaded
+            </span>
+            {options.hasNextPage && (
+              <Button
+                loading={options.isFetchingNextPage}
+                disabled={options.isFetching}
+                onClick={() => {
+                  void options.fetchNextPage();
+                }}
+              >
+                Load more
+              </Button>
+            )}
+          </div>
+        )}
       </div>
     </Dialog>
   );

@@ -1,5 +1,5 @@
 import {
-  Body, Controller, Delete, Get, Header, Param, ParseIntPipe, Post, Put, Query,
+  Body, Controller, DefaultValuePipe, Delete, Get, Header, Param, ParseIntPipe, Post, Put, Query,
   Res, UploadedFiles, UseInterceptors,
 } from '@nestjs/common';
 import { ApiConsumes, ApiTags } from '@nestjs/swagger';
@@ -34,8 +34,12 @@ export class VendorInvoiceScanController {
   }
 
   @Get('options')
-  options(@Query('kind') kind: OptionKind, @Query('search') search: string) {
-    return this.scans.options(kind, search);
+  options(
+    @Query('kind') kind: OptionKind,
+    @Query('search') search: string,
+    @Query('offset', new DefaultValuePipe(0), ParseIntPipe) offset: number,
+  ) {
+    return this.scans.options(kind, search, offset);
   }
 
   @Get('telegram/connection')
