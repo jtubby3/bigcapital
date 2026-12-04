@@ -35,6 +35,8 @@ export interface InvoiceCandidate {
 }
 export interface MatchResult {
   invoiceId?: number;
+  /** OCR reading confidence, not the probability that the invoice matches. */
+  invoiceNumberConfidence?: number;
   route: 'invoice-number' | 'reference' | 'contents' | 'review';
   verified: boolean;
   paddleSuggestion?: true;

@@ -111,7 +111,10 @@ export function PackingSlipsPage() {
   const [uploadProgress, setUploadProgress] = useState('');
   const [error, setError] = useState('');
   const [uploadFailures, setUploadFailures] = useState<string[]>([]);
-  const [review, setReview] = useState<PackingSlip>();
+  const [review, setReview] = useState<{
+    id: number;
+    suggestedInvoiceId?: number;
+  }>();
   const [regroup, setRegroup] = useState<ScanFile>();
   const [preview, setPreview] = useState<PackingSlip>();
   const health = useQuery<{ available: boolean; message: string }, Error>({
@@ -545,15 +548,22 @@ export function PackingSlipsPage() {
                               invoiceNo: slip.invoiceNo,
                             }
                           : undefined);
-                      const match =
+                      const canAttach =
                         !attached &&
                         !current.scanOnly &&
                         !current.cancelled &&
                         file.status === 'ready' &&
                         slip.status === 'review' &&
-                        !slip.invoiceId &&
+                        !slip.invoiceId;
+                      const verified = verifiedInvoiceMatch(slip);
+                      const match =
+                        canAttach &&
                         !slip.evidence?.paddleSuggestion &&
-                        verifiedInvoiceMatch(slip);
+                        verified;
+                      const attachmentCandidate =
+                        canAttach && (verified ?? slip.evidence?.candidates[0]);
+                      const numberConfidence =
+                        slip.evidence?.invoiceNumberConfidence;
                       return (
                         <div className={styles.slip} key={slip.id}>
                           <div>
@@ -583,7 +593,16 @@ export function PackingSlipsPage() {
                                           )
                                         ? 'Needs review'
                                         : slip.status}
-                            </Tag>
+                            </Tag>{' '}
+                            {typeof numberConfidence === 'number' &&
+                              Number.isFinite(numberConfidence) &&
+                              numberConfidence >= 0 &&
+                              numberConfidence <= 1 && (
+                                <Tag title="OCR confidence in reading the printed invoice number, not the probability that this is the correct invoice. Uses the weakest invoice-number reading across these pages.">
+                                  Invoice read:{' '}
+                                  {Math.round(numberConfidence * 1000) / 10}%
+                                </Tag>
+                              )}
                             {!existing && (
                               <>
                                 <p>{invoiceMatchLabel(slip)}</p>
@@ -600,27 +619,34 @@ export function PackingSlipsPage() {
                             <Button onClick={() => setPreview(slip)}>
                               Preview PDF
                             </Button>
-                            {match && canEdit && (
+                            {attachmentCandidate && canEdit && (
                               <Button
                                 intent={Intent.PRIMARY}
                                 disabled={busy}
                                 onClick={() =>
-                                  run(async () => {
-                                    const result = await api.post<{
-                                      status: 'attached' | 'duplicate';
-                                    }>(`/slips/${slip.id}/attach-match`, {
-                                      invoiceId: match.invoiceId,
-                                      version: slip.version,
-                                    });
-                                    if (result.status === 'duplicate') {
-                                      throw new Error(
-                                        'These pages are already attached as another packing slip.',
-                                      );
-                                    }
-                                  })
+                                  match
+                                    ? run(async () => {
+                                        const result = await api.post<{
+                                          status: 'attached' | 'duplicate';
+                                        }>(`/slips/${slip.id}/attach-match`, {
+                                          invoiceId: match.invoiceId,
+                                          version: slip.version,
+                                        });
+                                        if (result.status === 'duplicate') {
+                                          throw new Error(
+                                            'These pages are already attached as another packing slip.',
+                                          );
+                                        }
+                                      })
+                                    : setReview({
+                                        id: slip.id,
+                                        suggestedInvoiceId:
+                                          attachmentCandidate.invoiceId,
+                                      })
                                 }
                               >
-                                Attach to invoice #{match.invoiceNo}
+                                Attach to invoice #
+                                {attachmentCandidate.invoiceNo}
                               </Button>
                             )}
                             {attached && (
@@ -631,12 +657,12 @@ export function PackingSlipsPage() {
                             {!existing && (
                               <Button
                                 intent={
-                                  match && canEdit
+                                  attachmentCandidate && canEdit
                                     ? Intent.NONE
                                     : Intent.PRIMARY
                                 }
                                 disabled={busy}
-                                onClick={() => setReview(slip)}
+                                onClick={() => setReview({ id: slip.id })}
                               >
                                 Review invoice
                               </Button>
@@ -686,8 +712,9 @@ export function PackingSlipsPage() {
       </div>
       {selectedReview && (
         <InvoiceReview
-          key={selectedReview.id}
+          key={`${selectedReview.id}:${review?.suggestedInvoiceId ?? ''}`}
           slip={selectedReview}
+          suggestedInvoiceId={review?.suggestedInvoiceId}
           canConfirm={
             !current?.scanOnly &&
             !selectedReview.existingAttachment &&
@@ -759,10 +786,12 @@ function SourcePage({ fileId, page }: { fileId: number; page: number }) {
 
 function InvoiceReview({
   slip,
+  suggestedInvoiceId,
   canConfirm,
   onClose,
 }: {
   slip: PackingSlip;
+  suggestedInvoiceId?: number;
   canConfirm: boolean;
   onClose: () => void;
 }) {
@@ -770,9 +799,14 @@ function InvoiceReview({
   const refresh = useRefreshPackingSlips();
   const [version] = useState(slip.version);
   const changed = slip.version !== version;
-  const [search, setSearch] = useState(slip.invoiceNo || '');
+  const suggestedInvoice = slip.evidence?.candidates.find(
+    (candidate) => candidate.invoiceId === suggestedInvoiceId,
+  );
+  const [search, setSearch] = useState(
+    suggestedInvoice?.invoiceNo || slip.invoiceNo || '',
+  );
   const [debouncedSearch, setDebouncedSearch] = useState(search);
-  const [invoice, setInvoice] = useState<InvoiceCandidate>();
+  const [selectedInvoice, setInvoice] = useState<InvoiceCandidate | null>();
   const [page, setPage] = useState(slip.pages[0]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -793,6 +827,22 @@ function InvoiceReview({
     enabled: debouncedSearch.length > 0,
   });
   const searching = search.trim() !== debouncedSearch;
+  const suggested = useQuery<InvoiceCandidate, Error>({
+    queryKey: [...api.queryKey, 'candidate', suggestedInvoiceId],
+    queryFn: ({ signal }) =>
+      api.get(`/candidates/${suggestedInvoiceId}`, signal),
+    enabled: !!suggestedInvoiceId && selectedInvoice === undefined,
+    staleTime: 0,
+    refetchOnMount: 'always',
+  });
+  const invoice =
+    selectedInvoice === undefined && !searching
+      ? suggested.isFetchedAfterMount &&
+        !suggested.isFetching &&
+        !suggested.isError
+        ? suggested.data
+        : undefined
+      : (selectedInvoice ?? undefined);
   async function confirm() {
     if (!canConfirm || changed || !invoice?.eligible || searching) return;
     setSaving(true);
@@ -856,7 +906,7 @@ function InvoiceReview({
                     minimal
                     disabled={saving}
                     onClick={() => {
-                      setInvoice(undefined);
+                      setInvoice(null);
                       setSearch(candidate.invoiceNo);
                     }}
                   >
@@ -880,11 +930,21 @@ function InvoiceReview({
             disabled={saving}
             onChange={(event) => {
               setSearch(event.target.value);
-              setInvoice(undefined);
+              setInvoice(null);
             }}
             placeholder="Invoice number or customer"
           />
-          {(searching || candidates.isFetching) && <Spinner size={20} />}
+          {(searching || candidates.isFetching || suggested.isFetching) && (
+            <Spinner size={20} />
+          )}
+          {selectedInvoice === undefined && suggested.isError && (
+            <Callout intent={Intent.DANGER}>
+              {packingSlipError(suggested.error)}
+              <Button minimal onClick={() => suggested.refetch()}>
+                Retry suggested invoice
+              </Button>
+            </Callout>
+          )}
           {!searching && candidates.isError && (
             <Callout intent={Intent.DANGER}>
               {packingSlipError(candidates.error)}

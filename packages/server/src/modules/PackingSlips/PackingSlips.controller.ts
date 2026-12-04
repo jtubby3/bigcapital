@@ -127,6 +127,9 @@ export class PackingSlipsController {
       typeof search === 'string' ? search.slice(0, 200) : '',
     );
   }
+  @Get('candidates/:id') candidate(@Param('id', ParseIntPipe) id: number) {
+    return this.slips.candidate(id);
+  }
   @Post('slips/:id/confirm') @HttpCode(200) confirm(
     @Param('id', ParseIntPipe) id: number,
     @Body() body: ConfirmPackingSlipDto,

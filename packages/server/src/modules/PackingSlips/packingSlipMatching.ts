@@ -963,6 +963,15 @@ function match(
   independentlyRead?: ReadonlyMap<number, number>,
 ): MatchResult {
   const evidence = extract(pages);
+  const numberReadings = evidence.numbers.filter((field) => field.text.trim());
+  const invoiceNumberConfidence =
+    numberReadings.length &&
+    numberReadings.every(
+      ({ confidence }) =>
+        Number.isFinite(confidence) && confidence >= 0 && confidence <= 1,
+    )
+      ? Math.min(...numberReadings.map((field) => field.confidence))
+      : undefined;
   const assessed = invoices
     .map((invoice) => assess(evidence, invoice, index))
     .sort((a, b) => b.score - a.score || a.invoice.id - b.invoice.id);
@@ -978,6 +987,7 @@ function match(
   const reasons = [...evidence.reasons];
   const review = (reason: string): MatchResult => ({
     verified: false,
+    invoiceNumberConfidence,
     route: 'review',
     reasons: [...reasons, reason],
     candidates,
@@ -988,6 +998,7 @@ function match(
     corroboration: string[] = [],
   ): MatchResult => ({
     verified: true,
+    invoiceNumberConfidence,
     invoiceId: a.invoice.id,
     route,
     reasons: [
@@ -1593,6 +1604,7 @@ export function analyzePages(
     if (result.verified && candidateHeads.has(entry)) {
       result = {
         verified: false,
+        invoiceNumberConfidence: result.invoiceNumberConfidence,
         route: 'review',
         candidates: result.candidates,
         reasons: [
