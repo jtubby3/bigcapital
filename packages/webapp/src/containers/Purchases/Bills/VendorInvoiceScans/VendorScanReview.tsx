@@ -6,6 +6,7 @@ import {
   Callout,
   FormGroup,
   InputGroup,
+  TextArea,
 } from '@blueprintjs/core';
 import { Prompt } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
@@ -42,23 +43,35 @@ function Input({
   onChange,
   type = 'text',
   decimal = false,
+  multiline = false,
 }: {
   label: string;
   value?: string;
   onChange: (value: string) => void;
   type?: 'text' | 'date';
   decimal?: boolean;
+  multiline?: boolean;
 }) {
   const id = useId();
   return (
     <FormGroup className={styles.field} label={label} labelFor={id}>
-      <InputGroup
-        id={id}
-        type={type}
-        value={value || ''}
-        inputMode={decimal ? 'decimal' : undefined}
-        onChange={(event) => onChange(event.target.value)}
-      />
+      {multiline ? (
+        <TextArea
+          id={id}
+          fill
+          rows={3}
+          value={value || ''}
+          onChange={(event) => onChange(event.target.value)}
+        />
+      ) : (
+        <InputGroup
+          id={id}
+          type={type}
+          value={value || ''}
+          inputMode={decimal ? 'decimal' : undefined}
+          onChange={(event) => onChange(event.target.value)}
+        />
+      )}
     </FormGroup>
   );
 }
@@ -167,6 +180,9 @@ export function VendorScanReview({
   const [picker, setPicker] = useState<Picker>();
   const [selection, setSelection] = useState<PageSelection>();
   const [lineIndex, setLineIndex] = useState(0);
+  const [removedLines, setRemovedLines] = useState<
+    { line: ScanLine; index: number }[]
+  >([]);
   const [names, setNames] = useState<
     Partial<
       Record<
@@ -230,6 +246,7 @@ export function VendorScanReview({
     setReview(value.review);
     setPreview(undefined);
     setNames({});
+    setRemovedLines([]);
     setLineIndex((index) =>
       Math.min(index, Math.max(value.review.lines.length - 1, 0)),
     );
@@ -248,12 +265,38 @@ export function VendorScanReview({
     });
   }
 
-  function selectLine(index: number) {
+  function selectLine(index: number, lines = review.lines) {
     setLineIndex(index);
-    const entry = review.lines[index];
+    const entry = lines[index];
     if (entry?.file_id && entry.page) {
       setSelection({ fileId: entry.file_id, page: entry.page });
     }
+  }
+
+  function removeLine(index: number) {
+    const removed = review.lines[index];
+    if (!removed) return;
+    const lines = review.lines.filter((_, position) => position !== index);
+    setRemovedLines((current) => [...current, { line: removed, index }]);
+    update({ lines });
+    selectLine(
+      Math.max(
+        0,
+        Math.min(lineIndex - Number(index < lineIndex), lines.length - 1),
+      ),
+      lines,
+    );
+  }
+
+  function undoRemoval() {
+    const removed = removedLines[removedLines.length - 1];
+    if (!removed) return;
+    const lines = [...review.lines];
+    const index = Math.min(removed.index, lines.length);
+    lines.splice(index, 0, removed.line);
+    update({ lines });
+    setRemovedLines((current) => current.slice(0, -1));
+    selectLine(index, lines);
   }
 
   function stepLine(index: number) {
@@ -339,6 +382,7 @@ export function VendorScanReview({
     });
     setSaved(data);
     setReview(data.review);
+    setRemovedLines([]);
     onChange(data);
     return data;
   }
@@ -422,7 +466,7 @@ export function VendorScanReview({
                     update({ lines: [...review.lines, makeLine()] });
                   }}
                 >
-                  Add item line
+                  Add line
                 </Button>
                 <Button
                   disabled={!dirty}
@@ -437,6 +481,20 @@ export function VendorScanReview({
                 </Button>
               </div>
             </div>
+            {dirty && <p className={styles.draftHint}>Unsaved changes</p>}
+            {removedLines.length > 0 && (
+              <div className={styles.removalNotice}>
+                <span role="status">
+                  {removedLines.length === 1
+                    ? '1 line removed.'
+                    : `${removedLines.length} lines removed.`}{' '}
+                  Save review to keep the change.
+                </span>
+                <Button icon="undo" onClick={undoRemoval}>
+                  Undo
+                </Button>
+              </div>
+            )}
             {line ? (
               <>
                 <div className={styles.progress}>
@@ -458,19 +516,24 @@ export function VendorScanReview({
                     <li key={index}>
                       <button
                         type="button"
+                        className={styles.selectLine}
                         aria-pressed={lineIndex === index}
                         onClick={(event) => {
                           selectLine(index);
                           if (event.detail === 0) lineEditor.current?.focus();
                         }}
                       >
-                        <span>
+                        <span className={styles.itemText}>
                           <strong>
                             {entry.description || entry.code || 'New line'}
                           </strong>
-                          {entry.code && entry.description && (
-                            <small>{entry.code}</small>
-                          )}
+                          <small>
+                            {entry.code || 'No vendor code'}
+                            {entry.shipped &&
+                              ` · Qty ${entry.shipped} ${entry.billing_unit}`}
+                            {entry.amount &&
+                              ` · ${money(entry.amount, review.currency)}`}
+                          </small>
                         </span>
                         <span
                           className={
@@ -482,10 +545,17 @@ export function VendorScanReview({
                           {entry.confirmed && entry.item_id
                             ? 'Confirmed'
                             : entry.item_id
-                              ? 'Review match'
-                              : 'Match needed'}
+                              ? 'Review'
+                              : 'Unmatched'}
                         </span>
                       </button>
+                      <Button
+                        minimal
+                        icon="trash"
+                        intent="danger"
+                        aria-label={`Remove line ${index + 1}${entry.code ? ` · ${entry.code}` : ''}`}
+                        onClick={() => removeLine(index)}
+                      />
                     </li>
                   ))}
                 </ul>
@@ -501,23 +571,36 @@ export function VendorScanReview({
                       Line {lineIndex + 1}
                       {line.code && ` · ${line.code}`}
                     </h4>
-                    <ButtonGroup>
+                    <div className={styles.actions}>
                       <Button
-                        small
-                        icon="chevron-left"
-                        aria-label="Previous item"
-                        disabled={lineIndex === 0}
-                        onClick={() => stepLine(lineIndex - 1)}
-                      />
-                      <Button
-                        small
-                        icon="chevron-right"
-                        aria-label="Next item"
-                        disabled={lineIndex === review.lines.length - 1}
-                        onClick={() => stepLine(lineIndex + 1)}
-                      />
-                    </ButtonGroup>
+                        icon="trash"
+                        intent="danger"
+                        minimal
+                        onClick={() => removeLine(lineIndex)}
+                      >
+                        Remove line
+                      </Button>
+                      <ButtonGroup>
+                        <Button
+                          small
+                          icon="chevron-left"
+                          aria-label="Previous item"
+                          disabled={lineIndex === 0}
+                          onClick={() => stepLine(lineIndex - 1)}
+                        />
+                        <Button
+                          small
+                          icon="chevron-right"
+                          aria-label="Next item"
+                          disabled={lineIndex === review.lines.length - 1}
+                          onClick={() => stepLine(lineIndex + 1)}
+                        />
+                      </ButtonGroup>
+                    </div>
                   </div>
+                  <p className={styles.selectedDescription}>
+                    {line.description || 'New invoice line'}
+                  </p>
                   {line.attention && (
                     <Callout className={styles.spaced} intent="warning">
                       {line.attention}
@@ -570,7 +653,7 @@ export function VendorScanReview({
                     </section>
                   )}
                   <SelectField
-                    label="inventory item"
+                    label="Inventory item"
                     value={
                       line.item_id && (line.item_name || `#${line.item_id}`)
                     }
@@ -598,52 +681,8 @@ export function VendorScanReview({
                     Remember this vendor code
                   </Check>
                   {unsavedMatch && <p>Save review to keep this match.</p>}
-                  <Input
-                    label="Vendor description"
-                    value={line.description}
-                    onChange={(description) =>
-                      patchLine({
-                        description,
-                        confirmed: false,
-                        remember: false,
-                      })
-                    }
-                  />
+                  <h5 className={styles.groupHeading}>Quantity and cost</h5>
                   <div className={styles.fields}>
-                    <Input
-                      label="Vendor product code"
-                      value={line.code}
-                      onChange={(code) =>
-                        patchLine({
-                          code,
-                          confirmed: false,
-                          remember: false,
-                          cases_per_unit: '',
-                        })
-                      }
-                    />
-                    <Input
-                      label="Billing unit"
-                      value={line.billing_unit}
-                      onChange={(billing_unit) =>
-                        patchLine({
-                          billing_unit,
-                          confirmed: false,
-                          cases_per_unit: '',
-                        })
-                      }
-                    />
-                    <Input
-                      label="Vendor pack"
-                      value={line.pack}
-                      onChange={(pack) =>
-                        patchLine({
-                          pack,
-                          confirmed: false,
-                          cases_per_unit: '',
-                        })
-                      }
-                    />
                     <Input
                       label="Shipped quantity"
                       value={line.shipped}
@@ -671,6 +710,57 @@ export function VendorScanReview({
                       }
                     />
                   </div>
+                  <details className={styles.vendorDetails}>
+                    <summary>Vendor item details</summary>
+                    <Input
+                      label="Vendor description"
+                      multiline
+                      value={line.description}
+                      onChange={(description) =>
+                        patchLine({
+                          description,
+                          confirmed: false,
+                          remember: false,
+                        })
+                      }
+                    />
+                    <div className={styles.fields}>
+                      <Input
+                        label="Vendor product code"
+                        value={line.code}
+                        onChange={(code) =>
+                          patchLine({
+                            code,
+                            confirmed: false,
+                            remember: false,
+                            cases_per_unit: '',
+                          })
+                        }
+                      />
+                      <Input
+                        label="Billing unit"
+                        value={line.billing_unit}
+                        onChange={(billing_unit) =>
+                          patchLine({
+                            billing_unit,
+                            confirmed: false,
+                            cases_per_unit: '',
+                          })
+                        }
+                      />
+                      <Input
+                        label="Vendor pack"
+                        value={line.pack}
+                        onChange={(pack) =>
+                          patchLine({
+                            pack,
+                            confirmed: false,
+                            cases_per_unit: '',
+                          })
+                        }
+                      />
+                    </div>
+                  </details>
                   {line.confirmed && !line.cases_per_unit && (
                     <p className={styles.caseSummary}>
                       Verify the case conversion before recording this purchase.
@@ -682,21 +772,6 @@ export function VendorScanReview({
                       {money(values.cost, review.currency)} per case
                     </p>
                   )}
-                  <Button
-                    minimal
-                    intent="danger"
-                    onClick={() => {
-                      const lines = review.lines.filter(
-                        (_, index) => index !== lineIndex,
-                      );
-                      update({ lines });
-                      setLineIndex(
-                        Math.max(0, Math.min(lineIndex, lines.length - 1)),
-                      );
-                    }}
-                  >
-                    Remove this line
-                  </Button>
                 </div>
               </>
             ) : (

@@ -342,15 +342,15 @@ export class VendorInvoiceScanService {
       const original = this.review(row);
       const files = await trx(FILES).where({ scanId: id }).select('id', 'pageCount');
       review.warnings = original.warnings;
-      for (const [index, line] of review.lines.entries()) {
+      for (const line of review.lines) {
         const source = files.find(file => file.id === line.fileId);
         if ((line.page || line.fileId) && (!source || !line.page || line.page > source.pageCount)) {
           throw new BadRequestException('A review line refers to an invalid source page.');
         }
-        const earlier = original.lines[index];
-        if (earlier?.code === line.code && earlier?.fileId === line.fileId && earlier?.page === line.page) {
-          line.attention = earlier.attention;
-        }
+        const earlier = original.lines.filter(entry =>
+          entry.code === line.code && entry.fileId === line.fileId && entry.page === line.page,
+        );
+        line.attention = [...new Set(earlier.map(entry => entry.attention).filter(Boolean))].join(' ') || undefined;
         if (original.vendorId && original.vendorId !== review.vendorId) {
           line.confirmed = false;
           line.remember = false;
