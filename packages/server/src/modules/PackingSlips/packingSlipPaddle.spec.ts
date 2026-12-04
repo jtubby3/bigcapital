@@ -187,23 +187,16 @@ describe('scan-only invoice-number verification', () => {
       reader,
     );
 
-  it('verifies a changed address with two exact number reads and the printed invoice date', async () => {
-    expect(await run()).toMatchObject([
-      {
-        pages: [11],
-        result: {
-          verified: true,
-          invoiceId: 17,
-          route: 'invoice-number',
-          reasons: expect.arrayContaining([
-            expect.stringMatching(/Bill To or Ship To/),
-          ]),
-        },
-      },
-    ]);
-    expect(analyzePages([currentPage], [newAddress])[0].result.verified).toBe(
-      false,
-    );
+  it('keeps a readable conflicting delivery address in review after a second number read', async () => {
+    expect((await run())[0].result.verified).toBe(false);
+  });
+
+  it('verifies the recovered exact invoice number and customer without extra reference fields', async () => {
+    expect((await run([currentPage], [target]))[0].result).toMatchObject({
+      verified: true,
+      invoiceId: 17,
+      route: 'invoice-number',
+    });
   });
 
   it('rejects another OCR number, duplicate invoice numbers and conflicting printed dates', async () => {
@@ -238,8 +231,8 @@ describe('scan-only invoice-number verification', () => {
       unit: 'case',
       quantity: 3,
     };
-    const matching = { ...newAddress, entries: [item] };
-    const excess = { ...newAddress, entries: [{ ...item, quantity: 1 }] };
+    const matching = { ...target, entries: [item] };
+    const excess = { ...target, entries: [{ ...item, quantity: 1 }] };
     expect((await run([noDate], [matching]))[0].result.verified).toBe(true);
     expect((await run([noDate], [newAddress]))[0].result.verified).toBe(false);
     expect((await run([noDate], [excess]))[0].result.verified).toBe(false);
@@ -296,7 +289,7 @@ describe('scan-only invoice-number verification', () => {
     const pages = [11, 12, 13].map((n) => ({ ...currentPage, page: n }));
     const reader = jest.fn().mockResolvedValue(recovered);
     expect(
-      (await run(pages, [newAddress], reader)).filter((p) => p.result.verified),
+      (await run(pages, [target], reader)).filter((p) => p.result.verified),
     ).toHaveLength(3);
     expect(reader.mock.calls.map(([n]) => n)).toEqual([11, 12, 13]);
     const continuation = {

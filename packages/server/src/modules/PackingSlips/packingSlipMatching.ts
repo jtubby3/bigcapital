@@ -537,6 +537,8 @@ interface Assessment {
   reasons: string[];
   score: number;
   customer: boolean;
+  customerNameMatch: boolean;
+  explicitConflict: boolean;
   address: boolean;
   conflict: boolean;
   blockingConflict: boolean;
@@ -618,6 +620,46 @@ function assess(
   const addressConflict = addresses.some(
     (value) => value !== name && value !== address,
   );
+  const customerNameMatch =
+    explicitCustomers.includes(name) ||
+    billedNames.includes(name) ||
+    shippedNames.includes(name) ||
+    corroborated.size > 0;
+  const readableAddressConflict = e.addresses.some((field) => {
+    if (corroborated.has(field)) return false;
+    // A borderline block label cannot hide a clearly read conflicting value.
+    // This is a veto only; positive corroboration keeps its existing thresholds.
+    if (field.label.confidence < REPEATED_LABEL_CONFIDENCE) return false;
+    const account = recipient(field);
+    const accountAddress = destination([account], name);
+    if (
+      account &&
+      account !== name &&
+      !name.startsWith(account + ' ') &&
+      !(' ' + address + ' ').includes(' ' + account + ' ') &&
+      !billingAddressLine.test(accountAddress) &&
+      !/\b[A-Z]{2} \d{5}\b/.test(accountAddress)
+    )
+      return true;
+    if (!address) return false;
+    return field.parts.some((part, index) => {
+      if (field.valueConfidences[index] < CONFIDENCE) return false;
+      const value = destination([part], name);
+      if (
+        field.label.confidence < CONFIDENCE &&
+        !billingAddressLine.test(value) &&
+        !/\b[A-Z]{2}\s+\d{5}(?:-\d{4})?(?:\s|$)/i.test(value)
+      )
+        return false;
+      if (
+        !value ||
+        attentionLine.test(value) ||
+        (' ' + name + ' ').includes(' ' + value + ' ')
+      )
+        return false;
+      return !(' ' + address + ' ').includes(' ' + value + ' ');
+    });
+  });
   const uncertain = [
     ...e.customers,
     ...e.addresses,
@@ -644,7 +686,9 @@ function assess(
   reasons.push(
     addressMatch
       ? `Delivery address matched: ${invoice.shippingAddress}.`
-      : `Delivery address ${addressConflict ? 'conflicts' : addressPresent ? 'is shared by customers' : 'missing or not matched'}.`,
+      : !address
+        ? 'Saved delivery address missing.'
+        : `Delivery address ${readableAddressConflict ? 'conflicts' : addressPresent ? 'is shared by customers' : 'is incomplete or uncertain'}.`,
   );
   const dateValues = highValues(e.dates, dateKey);
   const date =
@@ -653,7 +697,11 @@ function assess(
     dateValues[0] === dateKey(invoice.shippingDate);
   if (dateValues.length && !date) {
     blockingConflict = true;
-    reasons.push('Explicit delivery date conflicts or is unreadable.');
+    reasons.push(
+      dateKey(invoice.shippingDate)
+        ? 'Explicit delivery date conflicts or is unreadable.'
+        : 'Saved delivery date missing.',
+    );
   } else
     reasons.push(
       date
@@ -670,7 +718,11 @@ function assess(
     for (const value of values) {
       if (value !== numberKey(invoice[key])) {
         blockingConflict = true;
-        reasons.push(`${key} conflicts: ${value}.`);
+        reasons.push(
+          numberKey(invoice[key])
+            ? `${key} conflicts: ${value}.`
+            : `Saved ${key} missing; printed value was not compared.`,
+        );
       } else if (!distinctiveReference(value))
         reasons.push(`${key} is not distinctive: ${value}.`);
       else if (counts.get(value) !== 1)
@@ -704,6 +756,23 @@ function assess(
         ? 20
         : 0),
     customer,
+    customerNameMatch: !!name && customerNameMatch,
+    explicitConflict:
+      customerConflict ||
+      readableAddressConflict ||
+      (!!dateKey(invoice.shippingDate) &&
+        dateValues.some(
+          (value) => !!value && value !== dateKey(invoice.shippingDate),
+        )) ||
+      referencePairs.some(
+        ([source, key]) =>
+          !!numberKey(invoice[key]) &&
+          highValues(source, numberKey).some(
+            (value) => !!value && value !== numberKey(invoice[key]),
+          ),
+      ) ||
+      itemCheck.conflict ||
+      itemCheck.excessPrintedQuantity,
     address: addressMatch,
     conflict:
       customerConflict || addressConflict || uncertain || blockingConflict,
@@ -976,10 +1045,7 @@ function match(
         'Printed invoice number resolves to multiple existing invoices.',
       );
     const a = exact[0];
-    const invoiceDate =
-      independentlyRead && pages.length === 1
-        ? printedDateEvidence(evidence, a.invoice)
-        : undefined;
+    const invoiceDate = printedDateEvidence(evidence, a.invoice);
     if (invoiceDate?.conflict)
       return review(
         'The printed invoice date conflicts with the saved invoice.',
@@ -988,33 +1054,21 @@ function match(
       return review(
         'Printed invoice number is low confidence; explicit review is required.',
       );
-    if (
-      independentlyRead?.get(pages[0].page) === a.invoice.id &&
-      pages.length === 1 &&
-      a.invoice.eligible &&
-      !a.blockingConflict &&
-      (invoiceDate?.matched || a.itemSupport)
-    ) {
-      return accept(a, 'invoice-number', [
-        'Both local OCR readers agreed on the exact invoice number.',
-        invoiceDate?.matched
-          ? 'The printed invoice date matched.'
-          : 'A shipped item and quantity agreed with the invoice.',
-        ...(a.conflict || !(a.customer && a.address)
-          ? ['Bill To or Ship To details differ or could not be verified.']
-          : []),
-      ]);
-    }
-    if (
-      !a.invoice.eligible ||
-      a.conflict ||
-      (independentlyRead && a.blockingConflict) ||
-      !(a.customer || a.address)
-    )
+    if (a.explicitConflict)
       return review(
-        'Printed number resolves to an invoice but corroboration is missing/conflicting or the invoice is ineligible; fallback is blocked.',
+        'Printed details conflict with the invoice; fallback is blocked. Review before attaching.',
       );
-    return accept(a, 'invoice-number');
+    if (!a.invoice.eligible)
+      return review(
+        'Printed invoice number resolves to an ineligible invoice; review before attaching.',
+      );
+    return accept(a, 'invoice-number', [
+      'Exact invoice number matched a unique invoice; no readable details conflict.',
+      ...(a.customerNameMatch ? ['Customer name also matched.'] : []),
+      ...(independentlyRead?.get(pages[0].page) === a.invoice.id
+        ? ['Both local OCR readers agreed on the exact invoice number.']
+        : []),
+    ]);
   }
   reasons.push(
     allNumbers.length
@@ -1058,17 +1112,20 @@ interface PaddlePlan {
   regions: [PaddleRegion, PaddleRegion];
 }
 
-const printedInvoiceDate = /^(?:invoice\s+date|date)\b\s*:?\s*/i;
+const printedInvoiceDate =
+  /^(?:invoice\s+date|date\s+of\s+issue|date)\b\s*:?\s*/i;
 
 function invoiceDateLines(evidence: Evidence, n: RecognizedLine) {
-  return evidence.headers[0].lines.filter(
-    (line) =>
-      /^invoice\s+date\b/i.test(line.text) ||
-      (printedInvoiceDate.test(line.text) &&
-        line.y > n.y &&
-        line.y - n.y < 0.055 &&
-        Math.abs(line.x - n.x) < 0.075),
-  );
+  return evidence.headers
+    .flatMap((header) => header.lines)
+    .filter(
+      (line) =>
+        /^(?:invoice\s+date|date\s+of\s+issue)\b/i.test(line.text) ||
+        (printedInvoiceDate.test(line.text) &&
+          line.y > n.y &&
+          line.y - n.y < 0.055 &&
+          Math.abs(line.x - n.x) < 0.075),
+    );
 }
 
 function printedDateEvidence(evidence: Evidence, invoice: InvoiceCandidate) {

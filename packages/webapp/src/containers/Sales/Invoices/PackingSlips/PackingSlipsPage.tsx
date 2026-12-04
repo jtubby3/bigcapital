@@ -91,6 +91,9 @@ function invoiceMatchLabel(slip: PackingSlip) {
   const match = verifiedInvoiceMatch(slip);
   if (match && slip.scanOutcome !== 'review')
     return `${match.invoiceNo} · ${match.customerName}`;
+  const suggested = match ?? slip.evidence?.candidates[0];
+  if (suggested)
+    return `Most likely: invoice #${suggested.invoiceNo} · ${suggested.customerName} (unconfirmed)`;
   return slip.scanOutcome ? 'No verified invoice' : 'No confirmed invoice';
 }
 
@@ -558,6 +561,7 @@ export function PackingSlipsPage() {
                             <Tag
                               intent={
                                 attached ||
+                                match ||
                                 slip.status === 'attached' ||
                                 slip.scanOutcome === 'automatic'
                                   ? Intent.SUCCESS
