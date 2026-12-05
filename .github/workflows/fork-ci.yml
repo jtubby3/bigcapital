@@ -34,6 +34,8 @@ jobs:
         run: node packages/webapp/src/containers/Sales/Invoices/PackingSlips/PackingSlipsPage.selfcheck.cjs
       - name: Invoice opening focus checks
         run: node packages/webapp/src/containers/Sales/Invoices/InvoiceForm/InvoiceItemsEntriesEditorField.selfcheck.cjs
+      - name: Customer control and attachment checks
+        run: node --test packages/webapp/src/containers/Customers/CustomersLanding/customerListControls.test.cjs packages/webapp/src/containers/Customers/CustomerForm/customerAttachmentKeys.test.cjs packages/webapp/src/containers/Attachments/attachmentUpload.test.cjs
       - name: Server tests
         run: pnpm --filter @bigcapital/server exec jest --runInBand
       - name: Shared financial/PDF tests

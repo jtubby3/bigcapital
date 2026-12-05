@@ -29,6 +29,7 @@ import {
   DashboardFilterButton,
   DashboardRowsHeightButton,
   DashboardActionsBar,
+  AppToaster,
 } from '@/components';
 import {
   CustomerAction,
@@ -67,13 +68,8 @@ function CustomerActionsBar({
   const [search, setSearch] = useState('');
   const { mutateAsync: saveSettings } = useSaveSettings();
 
-  const bulkDelete = useBulkDeleteCustomersDialog();
-  const { openBulkDeleteDialog } = bulkDelete;
-  // `isValidatingBulkDeleteCustomers` is not on the hook's return type — preserved
-  // latent bug (the value would be undefined at runtime anyway).
-  const isValidatingBulkDeleteCustomers = (
-    bulkDelete as { isValidatingBulkDeleteCustomers?: boolean }
-  ).isValidatingBulkDeleteCustomers;
+  const { openBulkDeleteDialog, isValidatingBulkDelete } =
+    useBulkDeleteCustomersDialog();
 
   // History context.
   const history = useHistory();
@@ -94,12 +90,20 @@ function CustomerActionsBar({
   };
 
   // Handle Customers bulk delete button click.,
-  const handleBulkDelete = () => {
-    openBulkDeleteDialog(customersSelectedRows as number[]);
+  const handleBulkDelete = async () => {
+    try {
+      await openBulkDeleteDialog(customersSelectedRows as number[]);
+    } catch {
+      AppToaster.show({
+        intent: Intent.DANGER,
+        message: 'Unable to validate selected customers. Please try again.',
+      });
+    }
   };
 
   const handleTabChange = (view?: { slug?: string }) => {
     setCustomersTableState({
+      pageIndex: 0,
       viewSlug: view ? view.slug : null,
     });
   };
@@ -108,7 +112,7 @@ function CustomerActionsBar({
     event: React.ChangeEvent<HTMLInputElement>,
   ) => {
     const checked = event.target.checked;
-    setCustomersTableState({ inactiveMode: checked });
+    setCustomersTableState({ inactiveMode: checked, pageIndex: 0 });
   };
 
   // Handle click a refresh customers
@@ -164,7 +168,8 @@ function CustomerActionsBar({
             text={<T id={'delete'} />}
             intent={Intent.DANGER}
             onClick={handleBulkDelete}
-            disabled={isValidatingBulkDeleteCustomers}
+            disabled={isValidatingBulkDelete}
+            loading={isValidatingBulkDelete}
           />
         </NavbarGroup>
       </DashboardActionsBar>
@@ -270,7 +275,10 @@ function CustomerActionsBar({
             defaultFieldKey: 'display_name',
             fields: fields,
             onFilterChange: (filterConditions: IFilterRole[]) => {
-              setCustomersTableState({ filterRoles: filterConditions });
+              setCustomersTableState({
+                filterRoles: filterConditions,
+                pageIndex: 0,
+              });
             },
           }}
         >

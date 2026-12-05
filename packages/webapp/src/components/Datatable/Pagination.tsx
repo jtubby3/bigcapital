@@ -334,8 +334,8 @@ export function Pagination({
         alignItems="center"
       >
         {intl.get('showing_current_page_to_total', {
-          currentPage: state.currentPage,
-          totalPages: state.totalPages,
+          currentPage: total ? (state.currentPage - 1) * size + 1 : 0,
+          totalPages: Math.min(state.currentPage * size, total),
           total: total,
         })}
       </x.div>

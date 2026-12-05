@@ -1,6 +1,6 @@
-import { Button, Intent, Text, Spinner } from '@blueprintjs/core';
+import { Button, Callout, Intent, Text, Spinner } from '@blueprintjs/core';
 import { isEmpty } from 'lodash';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { AttachmentPreviewDialog } from './AttachmentPreviewDialog';
 import styles from './UploadAttachmentPopoverContent.module.scss';
 import { Box, Group, Icon, Stack } from '@/components';
@@ -46,6 +46,8 @@ export function UploadAttachmentsPopoverContent({
   dropzoneFieldProps,
 }: UploadAttachmentsPopoverContentProps) {
   const [preview, setPreview] = useState<AttachmentFile>();
+  const [uploadError, setUploadError] = useState('');
+  const uploadId = useRef(0);
   // Controlled/uncontrolled value state.
   const [localFiles, handleFilesChange] = useUncontrolled<AttachmentFile[]>({
     finalValue: [],
@@ -53,59 +55,38 @@ export function UploadAttachmentsPopoverContent({
     value,
     onChange: onChange,
   });
-  // Stops loading of the given attachment key and updates it to new key,
-  // that came from the server-side after uploading is done.
-  const stopLoadingAttachment = (
-    files: AttachmentFile[],
-    internalKey: string,
-    newKey: string,
-  ) => {
-    return files.map((localFile) => {
-      if (localFile.key === internalKey) {
-        return {
-          ...localFile,
-          key: newKey,
-          loading: false,
-        };
-      }
-      return localFile;
-    });
+  // Uploads may finish out of order; always apply results to the latest list and callbacks.
+  const filesRef = useRef(localFiles);
+  filesRef.current = localFiles;
+  const callbacksRef = useRef({ handleFilesChange, onUploadedChange });
+  callbacksRef.current = { handleFilesChange, onUploadedChange };
+  const changeFiles = (files: AttachmentFile[], uploaded = false) => {
+    filesRef.current = files;
+    callbacksRef.current.handleFilesChange(files);
+    if (uploaded) callbacksRef.current.onUploadedChange?.(files);
   };
-  // Uploads the attachments.
-  const { mutateAsync: uploadAttachments } = useUploadAttachments({
-    onSuccess: (data, variables) => {
-      const internalKey =
-        variables instanceof FormData
-          ? String(variables.get('internalKey') ?? '')
-          : '';
-      const newLocalFiles = stopLoadingAttachment(
-        localFiles,
-        internalKey,
-        data.key,
-      );
-      handleFilesChange(newLocalFiles);
-      onUploadedChange?.(newLocalFiles);
-    },
-  });
+  const { mutateAsync: uploadAttachments } = useUploadAttachments();
   // Deletes the attachment of the given file key.
   const handleClick = (key: string) => () => {
-    const updatedFiles = localFiles.filter((file) => file.key !== key);
-    handleFilesChange(updatedFiles);
-    onUploadedChange?.(updatedFiles);
+    changeFiles(
+      filesRef.current.filter((file) => file.key !== key),
+      true,
+    );
   };
 
   // Handle change dropzone.
-  const handleChangeDropzone = (file: File | null) => {
+  const handleChangeDropzone = async (file: File | null) => {
     if (!file) {
       return;
     }
     const formData = new FormData();
-    const key = Date.now().toString();
+    const key = `upload-${Date.now()}-${++uploadId.current}`;
+    setUploadError('');
 
     formData.append('file', file);
     formData.append('internalKey', key);
 
-    handleFilesChange([
+    changeFiles([
       {
         originName: file.name,
         size: file.size,
@@ -113,9 +94,26 @@ export function UploadAttachmentsPopoverContent({
         key,
         loading: true,
       },
-      ...localFiles,
+      ...filesRef.current,
     ]);
-    uploadAttachments(formData);
+    try {
+      const data = await uploadAttachments(formData);
+      changeFiles(
+        filesRef.current.map((localFile) =>
+          localFile.key === key
+            ? { ...localFile, key: data.key, loading: false }
+            : localFile,
+        ),
+        true,
+      );
+    } catch {
+      changeFiles(
+        filesRef.current.filter((localFile) => localFile.key !== key),
+      );
+      setUploadError(
+        `${file.name} could not be uploaded. Choose the file again to retry.`,
+      );
+    }
   };
 
   return (
@@ -144,6 +142,11 @@ export function UploadAttachmentsPopoverContent({
           <Group className={styles.hintText}>
             <Box>Maximum: 25MB</Box>
           </Group>
+          {uploadError && (
+            <Callout intent="danger" role="alert">
+              {uploadError}
+            </Callout>
+          )}
         </Stack>
 
         {!isEmpty(localFiles) && (

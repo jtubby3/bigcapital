@@ -92,13 +92,14 @@ function CustomersTableInner({
       pageIndex: number;
       sortBy: SortBy;
     }) => {
+      setCustomersSelectedRows([]);
       setCustomersTableState({
         pageIndex,
         pageSize,
         sortBy,
       });
     },
-    [setCustomersTableState],
+    [setCustomersSelectedRows, setCustomersTableState],
   );
 
   const handleSelectedRowsChange = React.useCallback(
@@ -170,6 +171,7 @@ function CustomersTableInner({
         ])}
         noInitialFetch={true}
         columns={columns}
+        getRowId={(customer: CustomerRow) => String(customer.id)}
         data={customers ?? []}
         loading={isCustomersLoading}
         headerLoading={isCustomersLoading}
@@ -189,7 +191,7 @@ function CustomersTableInner({
         rowsCount={pagination?.total ?? 0}
         onSelectedRowsChange={handleSelectedRowsChange}
         selectedRowsIds={customersSelectedRows}
-        autoResetSelectedRows={false}
+        autoResetSelectedRows={true}
         autoResetSortBy={false}
         autoResetPage={false}
         TableLoadingRenderer={TableSkeletonRows}

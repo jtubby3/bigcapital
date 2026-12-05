@@ -169,7 +169,8 @@ export function useEditCustomerOpeningBalance(
 export function useRefreshCustomers() {
   const queryClient = useQueryClient();
   return {
-    refresh: () =>
-      queryClient.invalidateQueries({ queryKey: customersKeys.all() }),
+    refresh: () => {
+      commonInvalidateQueries(queryClient);
+    },
   };
 }
