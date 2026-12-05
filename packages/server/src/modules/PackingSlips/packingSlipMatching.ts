@@ -956,6 +956,23 @@ function checkItems(rows: Row[], invoice: InvoiceCandidate) {
   };
 }
 
+function numberReadingConfidence(numbers: Field[]): number | undefined {
+  const numberReadings = numbers.filter((field) => field.text.trim());
+  return numberReadings.length &&
+    numberReadings.every(
+      ({ confidence }) =>
+        Number.isFinite(confidence) && confidence >= 0 && confidence <= 1,
+    )
+    ? Math.min(...numberReadings.map((field) => field.confidence))
+    : undefined;
+}
+
+export function readInvoiceNumberConfidence(
+  pages: ScanPage[],
+): number | undefined {
+  return numberReadingConfidence(extract(pages).numbers);
+}
+
 function match(
   pages: ScanPage[],
   invoices: InvoiceCandidate[],
@@ -963,15 +980,7 @@ function match(
   independentlyRead?: ReadonlyMap<number, number>,
 ): MatchResult {
   const evidence = extract(pages);
-  const numberReadings = evidence.numbers.filter((field) => field.text.trim());
-  const invoiceNumberConfidence =
-    numberReadings.length &&
-    numberReadings.every(
-      ({ confidence }) =>
-        Number.isFinite(confidence) && confidence >= 0 && confidence <= 1,
-    )
-      ? Math.min(...numberReadings.map((field) => field.confidence))
-      : undefined;
+  const invoiceNumberConfidence = numberReadingConfidence(evidence.numbers);
   const assessed = invoices
     .map((invoice) => assess(evidence, invoice, index))
     .sort((a, b) => b.score - a.score || a.invoice.id - b.invoice.id);

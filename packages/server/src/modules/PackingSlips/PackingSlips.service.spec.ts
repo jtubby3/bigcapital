@@ -917,3 +917,117 @@ describe('exact suggested invoice lookup', () => {
     });
   });
 });
+
+describe('confidence on saved packing-slip batches', () => {
+  const oldEvidence = {
+    verified: false,
+    route: 'review',
+    reasons: ['Saved result'],
+    candidates: [],
+  };
+  const pageData = [
+    {
+      page: 1,
+      lines: [
+        {
+          text: 'Invoice # 0001',
+          x: 0.1,
+          y: 0.1,
+          width: 0.3,
+          height: 0.02,
+          confidence: 0.934,
+        },
+      ],
+    },
+  ];
+  function savedBatch(
+    scanOnly = false,
+    evidence: any = oldEvidence,
+    preparation: any = undefined,
+  ) {
+    const { service } = fixture();
+    const saved = {
+      id: 8,
+      fileId: 2,
+      pages: [1],
+      version: 1,
+      status: 'review',
+      evidence,
+    };
+    const file = {
+      id: 2,
+      name: 'Saved.pdf',
+      status: 'ready',
+      pageData: JSON.stringify(pageData),
+    };
+    Object.assign(service, {
+      batch: async () => ({ id: 18, cancelled: false, scanOnly }),
+      confirmationBatch: async () => preparation,
+      linkedMatches: async () => new Map(),
+      isCurrent: async () => true,
+      loadInvoices: jest.fn(),
+      db: () => (table) => ({
+        where: () => ({
+          orderBy: async () =>
+            table === 'packing_scan_files' ? [file] : [saved],
+        }),
+      }),
+    });
+    return { service, saved, file };
+  }
+  test.each([false, true])(
+    'shows old-batch OCR confidence without rechecking (scanOnly=%s)',
+    async (scanOnly) => {
+      const { service, saved } = savedBatch(scanOnly);
+      const batch = await service.getBatch(18);
+      expect(batch.slips[0]).toMatchObject({
+        version: 1,
+        status: 'review',
+        evidence: { ...oldEvidence, invoiceNumberConfidence: 0.934 },
+      });
+      expect(saved.evidence).toEqual(oldEvidence);
+      expect(service['loadInvoices']).not.toHaveBeenCalled();
+    },
+  );
+  test('shows confidence on saved confirmation snapshots without rematching', async () => {
+    const { service } = savedBatch(false, oldEvidence, {
+      scanBatchId: 18,
+      confirmationBatchId: 19,
+    });
+    expect(
+      (await service.getBatch(19)).slips[0].evidence.invoiceNumberConfidence,
+    ).toBe(0.934);
+    expect(service['loadInvoices']).not.toHaveBeenCalled();
+  });
+  test('shows confidence for attached old slips without changing the association', async () => {
+    const { service, saved } = savedBatch();
+    Object.assign(saved, {
+      status: 'attached',
+      invoiceId: 1,
+      confirmedBy: 'manual',
+    });
+    expect((await service.getBatch(18)).slips[0]).toMatchObject({
+      status: 'attached',
+      invoiceId: 1,
+      version: 1,
+      evidence: { invoiceNumberConfidence: 0.934 },
+    });
+    expect(saved.evidence).toEqual(oldEvidence);
+  });
+  test('preserves an existing Paddle reread confidence', async () => {
+    const { service } = savedBatch(false, {
+      ...oldEvidence,
+      invoiceNumberConfidence: 0.997,
+    });
+    expect(
+      (await service.getBatch(18)).slips[0].evidence.invoiceNumberConfidence,
+    ).toBe(0.997);
+  });
+  test('does not invent a percentage if saved number evidence is unavailable', async () => {
+    const { service, file } = savedBatch();
+    file.pageData = '[]';
+    expect(
+      (await service.getBatch(18)).slips[0].evidence.invoiceNumberConfidence,
+    ).toBeUndefined();
+  });
+});
