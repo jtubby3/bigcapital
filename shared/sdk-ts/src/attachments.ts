@@ -57,3 +57,17 @@ export async function fetchAttachmentPresignedUrl(
   const { data } = await get({ id });
   return data as unknown as AttachmentPresignedUrlResponse;
 }
+
+export async function fetchAttachmentBlob(
+  fetcher: ApiFetcher,
+  id: string,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const get = fetcher.path(ATTACHMENTS_ROUTES.BY_ID).method('get').create();
+  const { data } = await get(
+    { id },
+    { headers: { Accept: 'application/octet-stream' }, signal },
+  );
+  if (!(data instanceof Blob)) throw new Error('Attachment response was not a file.');
+  return data;
+}
