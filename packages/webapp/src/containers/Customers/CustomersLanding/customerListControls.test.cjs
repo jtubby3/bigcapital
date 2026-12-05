@@ -172,6 +172,7 @@ function actionBar(
     openBulkDeleteDialog: async () => {},
     isValidatingBulkDelete: false,
   },
+  mocks = {},
 ) {
   let tree;
   const notices = [];
@@ -179,6 +180,7 @@ function actionBar(
     'containers/Customers/CustomersLanding/CustomersActionsBar.tsx',
     {
       ...uiMocks,
+      ...mocks,
       './hooks/use-bulk-delete-customers-dialog': {
         useBulkDeleteCustomersDialog: () => hook,
       },
@@ -341,4 +343,13 @@ test('Pagination describes entry ranges rather than page counts', () => {
     );
     assert.ok(html.includes(expected), `Expected entry range ${expected}`);
   }
+});
+
+test('Customer row height uses the registered server preference', () => {
+  const saved = [];
+  const { tree } = actionBar({}, undefined, {
+    '@/hooks/query': { useSaveSettings: () => ({ mutateAsync: async (value) => saved.push(value) }) },
+  });
+  find(tree, (item) => item.type === 'DashboardRowsHeightButton').props.onChange('small');
+  assert.deepEqual(saved, [{ options: [{ group: 'customers', key: 'table_size', value: 'small' }] }]);
 });

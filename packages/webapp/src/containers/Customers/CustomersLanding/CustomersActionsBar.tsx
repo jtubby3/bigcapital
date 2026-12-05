@@ -123,7 +123,7 @@ function CustomerActionsBar({
   // Handle table row size change.
   const handleTableRowSizeChange = (size: string) => {
     saveSettings({
-      options: [{ group: 'customers', key: 'tableSize', value: size }],
+      options: [{ group: 'customers', key: 'table_size', value: size }],
     });
   };
 
@@ -307,7 +307,7 @@ function CustomerActionsBar({
         />
         <NavbarDivider />
         <DashboardRowsHeightButton
-          initialValue={customersTableSize}
+          value={customersTableSize}
           onChange={handleTableRowSizeChange}
         />
         <NavbarDivider />
@@ -323,6 +323,7 @@ function CustomerActionsBar({
         <Button
           className={Classes.MINIMAL}
           icon={<Icon icon="refresh-16" iconSize={14} />}
+          aria-label="Refresh customers"
           onClick={handleRefreshBtnClick}
         />
       </NavbarGroup>

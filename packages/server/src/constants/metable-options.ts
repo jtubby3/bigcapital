@@ -166,6 +166,11 @@ export const SettingsOptions = {
       type: "boolean",
     },
   },
+  customers: {
+    table_size: {
+      type: "string",
+    },
+  },
   item_categories: {
     table_size: {
       type: "string",

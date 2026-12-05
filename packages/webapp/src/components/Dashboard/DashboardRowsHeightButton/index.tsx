@@ -36,7 +36,7 @@ export function DashboardRowsHeightButton({
     onChange && onChange(size, event);
   };
   // Button icon name.
-  const btnIcon = `table-row-${localSize}`;
+  const btnIcon = `table-row-${value ?? localSize}`;
 
   return (
     <Popover
@@ -66,6 +66,7 @@ export function DashboardRowsHeightButton({
         position={Position.BOTTOM}
       >
         <Button
+          aria-label="Rows height"
           className={clsx(Classes.MINIMAL, Style.button)}
           icon={<Icon icon={btnIcon} iconSize={16} />}
         />
