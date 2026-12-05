@@ -51,9 +51,17 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(self.scan.parse_text(xml), [
             {'text': 'Invoice & 1001', 'x': .1, 'y': .1, 'width': .3, 'height': .05, 'confidence': 1},
         ])
-        for bad in [xml.replace('width="100"', 'width="nan"'), xml.replace('xMax="40"', 'xMax="1000"'), '<broken', '<html/>']:
+        for bad in [xml.replace('width="100"', 'width="nan"'), xml.replace('xMax="40"', 'xMax="nan"'), '<broken', '<html/>']:
             with self.subTest(bad=bad), self.assertRaises(self.scan.ScanError):
                 self.scan.parse_text(bad)
+
+    def test_embedded_text_ignores_off_page_barcode_without_losing_visible_words(self):
+        xml = '<html><body><doc><page width="100" height="200"><flow><block>'
+        xml += '<line><word xMin="40" yMin="-355" xMax="90" yMax="80">barcode</word></line>'
+        xml += '<line><word xMin="10" yMin="20" xMax="40" yMax="30">CLEAR</word></line>'
+        xml += '</block></flow></page></doc></body></html>'
+        self.assertEqual([line['text'] for line in self.scan.parse_text(xml)], ['CLEAR'])
+        self.assertEqual(self.scan.parse_text(xml.replace('xMax="40"', 'xMax="1000"')), [])
 
     def test_page_selection_rejects_duplicates_bad_numbers_and_document_overflow(self):
         self.assertEqual(self.scan.selection('3,1', 3), [3, 1])

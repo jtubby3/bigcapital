@@ -325,9 +325,29 @@ function readTable(page: ScanPage, pjp: boolean): VendorInvoiceLine[] {
       centerY(cell) >= centerY(anchor) - .009 &&
       (sameRow(anchor, cell) || !next || centerY(cell) < centerY(next) - .006),
     );
-    const description = continuations
-      .filter((cell) => columnOf(cell) === 'description')
+    const visualDescription = continuations.filter((cell) => columnOf(cell) === 'description');
+    const descriptionColumn = cols.find((column) => column.name === 'description');
+    const printedDescription = (page.textLines ?? []).filter((cell) =>
+      columnOf(cell) === 'description' && cell.x + cell.width <= descriptionColumn.right + .008 &&
+      centerY(cell) >= centerY(anchor) - .009 &&
+      (!firstFooter || cell.y < firstFooter.y - .007) &&
+      (sameRow(anchor, cell) || !next || centerY(cell) < centerY(next) - .006),
+    ).sort((a, b) => a.y - b.y || a.x - b.x);
+    const completePrintedDescription = printedDescription.some((cell) => sameRow(anchor, cell)) &&
+      visualDescription.every((visual) => {
+        const printed = printedDescription.filter((cell) => sameRow(visual, cell));
+        const right = Math.max(...printed.map((cell) => cell.x + cell.width));
+        const coversWidth = right >= Math.min(visual.x + visual.width, descriptionColumn.right) - .012;
+        const visualBleedsIntoPack = visual.x + visual.width > descriptionColumn.right + .008;
+        return coversWidth && (visualBleedsIntoPack ||
+          printed.map((cell) => cell.text).join('').replace(/\s/g, '').length >=
+          visual.text.replace(/\s/g, '').length);
+      });
+    const description = (completePrintedDescription ? printedDescription : visualDescription)
       .map((cell) => cell.text).join(' ');
+    if (completePrintedDescription && description !== visualDescription.map((cell) => cell.text).join(' ')) {
+      usedTextLayer = true;
+    }
     let code = field('code', (value) => vendorCode.test(value) ? value : '', true);
     const codeCells = continuations.filter((cell) => columnOf(cell) === 'code');
     if (pjp && (/[A-Z]/i.test(code) || code.length < 6) && codeCells.length > 1 &&

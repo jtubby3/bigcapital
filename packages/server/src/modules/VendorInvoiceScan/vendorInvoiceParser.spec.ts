@@ -147,6 +147,52 @@ describe('vendor invoice extraction', () => {
     });
   });
 
+  it('recovers complete wrapped descriptions from valid PDF text without pack-column bleed', () => {
+    const page = invoice();
+    const description = page.lines.find(line => line.text === 'Cups')!;
+    description.text = 'LID SOUFFLE 20z PET CLEA 2500';
+    description.width = .23;
+    const scan = parseVendorInvoice([{
+      ...page,
+      textLines: [
+        cell('LID SOUFFLE 2oz PET CLEA', .20, .48, .18),
+        cell('R', .20, .492, .01), cell('2500', .40, .48),
+        cell('Other product continued', .20, .52, .18),
+        cell('on next line', .20, .532, .12),
+      ],
+    }]);
+    expect(scan.lines).toHaveLength(2);
+    expect(scan.lines[0]).toMatchObject({
+      description: 'LID SOUFFLE 2oz PET CLEA R',
+      shipped: '2', unitPrice: '63.40', amount: '126.80',
+    });
+    expect(scan.lines[0].description).not.toContain('2500');
+    expect(scan.lines[1].description).toBe('Other product continued on next line');
+    expect(scan.lines[0].attention).toMatch(/PDF text.*original/i);
+  });
+
+  it('keeps the full OCR description when the PDF text layer is incomplete', () => {
+    const page = invoice();
+    page.lines.push(cell('full continuation', .20, .492, .13));
+    const scan = parseVendorInvoice([{
+      ...page, textLines: [cell('Partial PDF text', .20, .48, .12)],
+    }]);
+    expect(scan.lines[0].description).toBe('Cups full continuation');
+  });
+
+  it('does not replace a full OCR phrase with partial text on the same printed line', () => {
+    const page = invoice();
+    const description = page.lines.find(line => line.text === 'Cups')!;
+    description.text = 'CUP COLD 9oz TRANSLUCENT PS CONEX';
+    description.width = .18;
+    for (const width of [.03, .18]) {
+      const scan = parseVendorInvoice([{
+        ...page, textLines: [cell('CUP', .20, .48, width)],
+      }]);
+      expect(scan.lines[0].description).toBe(description.text);
+    }
+  });
+
   it('keeps long descriptions and wrapped packs inside their product boundary', () => {
     const page = invoice();
     page.lines = page.lines.filter(line => line.y !== .52);
