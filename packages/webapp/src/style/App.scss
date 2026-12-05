@@ -232,9 +232,9 @@ html[lang^='ar'] {
 .dialog--pdf-preview-dialog {
   width: 1000px;
   max-width: calc(100vw - 24px);
-  height: min(900px, calc(100dvh - 24px));
-  max-height: calc(100dvh - 24px);
-  margin: 12px 0;
+  height: min(900px, calc(100dvh - var(--environment-banner-height, 0px) - 24px));
+  max-height: calc(100dvh - var(--environment-banner-height, 0px) - 24px);
+  margin: calc(var(--environment-banner-height, 0px) + 12px) 0 12px;
   overflow: hidden;
   align-self: flex-start;
   padding-bottom: 0;

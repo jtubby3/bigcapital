@@ -1,6 +1,8 @@
 /* Runtime configuration keeps the same image promotable to production. */
-.App--staging {
+:root:has(.App--staging) {
   --environment-banner-height: 48px;
+}
+.App--staging {
   box-sizing: border-box;
   padding-top: var(--environment-banner-height);
   .dashboard-layout,
@@ -32,7 +34,7 @@
   }
 }
 @media (max-width: 480px) {
-  .App--staging {
+  :root:has(.App--staging) {
     --environment-banner-height: 64px;
   }
 }
