@@ -1,4 +1,5 @@
 import { PackingSlipsService } from './PackingSlips.service';
+import * as packingSlipMatching from './packingSlipMatching';
 import { invoiceFingerprint } from './packingSlipValidation';
 import { requirePackingAccess } from './PackingSlips.guard';
 const invoice = {
@@ -279,10 +280,24 @@ describe('saved scan recovery', () => {
 });
 
 describe('attaching a verified match from its row', () => {
-  it.each(['ordinary', 'prepared', 'changed invoice', 'already attached'])(
+  it.each([
+    'ordinary',
+    'old saved review',
+    'incomplete group',
+    'changed group',
+    'prepared',
+    'prepared suggestion',
+    'changed invoice',
+    'already attached',
+  ])(
     'confirms a %s match only when it can safely create the link',
     async (scenario) => {
-      const prepared = scenario !== 'ordinary';
+      const prepared = ![
+        'ordinary',
+        'old saved review',
+        'incomplete group',
+        'changed group',
+      ].includes(scenario);
       const current =
         scenario === 'changed invoice'
           ? { ...invoice, referenceNo: 'updated' }
@@ -294,7 +309,13 @@ describe('attaching a verified match from its row', () => {
         pages: [1],
         identityHash: 'page-one',
         invoiceFingerprint: prepared ? invoiceFingerprint(invoice) : undefined,
-        evidence: { verified: true, invoiceId: invoice.id },
+        evidence: {
+          verified: scenario !== 'old saved review',
+          invoiceId: invoice.id,
+          ...(scenario === 'prepared suggestion'
+            ? { paddleSuggestion: true }
+            : {}),
+        },
       });
       const pageData = [
         {
@@ -313,6 +334,19 @@ describe('attaching a verified match from its row', () => {
               ),
         },
       ];
+      if (scenario === 'incomplete group') {
+        pageData.push({
+          page: 2,
+          lines: pageData[0].lines.map((line) => ({
+            ...line,
+            text:
+              line.text === 'Packing Slip'
+                ? 'Packing Slip Continued'
+                : line.text,
+          })),
+        });
+      }
+      let fileReads = 0;
       const insertLink = jest.fn();
       const updateSlip = jest.fn();
       const put = jest.fn().mockResolvedValue('attachment-key');
@@ -338,7 +372,22 @@ describe('attaching a verified match from its row', () => {
           batchId: 9,
           status: 'ready',
           key: 'source',
-          pageData,
+          pageData:
+            scenario === 'changed group' && ++fileReads > 1
+              ? [
+                  ...pageData,
+                  {
+                    page: 2,
+                    lines: pageData[0].lines.map((line) => ({
+                      ...line,
+                      text:
+                        line.text === 'Packing Slip'
+                          ? 'Packing Slip Continued'
+                          : line.text,
+                    })),
+                  },
+                ]
+              : pageData,
         }),
         batch: async () => ({ id: 9, scanOnly: false, cancelled: false }),
         native: { extract: async () => Buffer.from('packing slip pages') },
@@ -360,11 +409,20 @@ describe('attaching a verified match from its row', () => {
         invoice.id,
         slip.version,
       );
-      if (scenario === 'changed invoice' || scenario === 'already attached') {
+      if (
+        [
+          'changed invoice',
+          'already attached',
+          'incomplete group',
+          'changed group',
+          'prepared suggestion',
+        ].includes(scenario)
+      ) {
         if (scenario === 'changed invoice')
           await expect(confirmation).rejects.toThrow('Invoice details changed');
-        else
+        else if (scenario === 'already attached')
           await expect(confirmation).resolves.toEqual({ status: 'duplicate' });
+        else await expect(confirmation).rejects.toThrow(/review|verification/i);
         expect(put).not.toHaveBeenCalled();
         expect(insertLink).not.toHaveBeenCalled();
         return;
@@ -517,7 +575,10 @@ describe('rechecking a finished batch', () => {
         }),
       }),
     });
-    const refreshed = await service.getBatch(4, true);
+    const paddle = jest.fn(async (...args: any[]) => args[3]);
+    Object.assign(service, { paddleReview: paddle });
+    const refreshed = await service.getBatch(4);
+    expect(paddle).not.toHaveBeenCalled();
     expect(refreshed.slips[0]).toMatchObject({
       status: 'review',
       version: 1,
@@ -983,10 +1044,11 @@ describe('confidence on saved packing-slip batches', () => {
       expect(batch.slips[0]).toMatchObject({
         version: 1,
         status: 'review',
-        evidence: { ...oldEvidence, invoiceNumberConfidence: 0.934 },
+        evidence: { verified: false, invoiceNumberConfidence: 0.934 },
       });
       expect(saved.evidence).toEqual(oldEvidence);
-      expect(service['loadInvoices']).not.toHaveBeenCalled();
+      if (scanOnly) expect(service['loadInvoices']).not.toHaveBeenCalled();
+      else expect(service['loadInvoices']).toHaveBeenCalled();
     },
   );
   test('shows confidence on saved confirmation snapshots without rematching', async () => {
@@ -1030,4 +1092,90 @@ describe('confidence on saved packing-slip batches', () => {
       (await service.getBatch(18)).slips[0].evidence.invoiceNumberConfidence,
     ).toBeUndefined();
   });
+});
+
+test('does not advertise a saved verified match when current verification is unavailable', async () => {
+  const { service } = fixture();
+  const saved = {
+    id: 8,
+    fileId: 2,
+    pages: [1],
+    version: 1,
+    status: 'review',
+    evidence: { verified: true, invoiceId: 1, reasons: [], candidates: [] },
+  };
+  Object.assign(service, {
+    batch: async () => ({ id: 18, cancelled: false }),
+    loadInvoices: async () => null,
+    db: () => (table) => ({
+      where: () => ({
+        orderBy: async () =>
+          table === 'packing_scan_files'
+            ? [{ id: 2, status: 'ready', pageData: '[]' }]
+            : [saved],
+      }),
+    }),
+  });
+  expect((await service.getBatch(18)).slips[0].evidence).toMatchObject({
+    verified: false,
+    route: 'review',
+  });
+  expect(saved.evidence.verified).toBe(true);
+});
+
+
+test('reuses full-file verification only while all matching inputs remain unchanged', async () => {
+  const service = fixture().service as any;
+  let candidates = [invoice],
+    organization = 'tenant-one';
+  Object.assign(service, {
+    loadInvoices: async () => candidates,
+    cls: { get: () => organization },
+  });
+  const page = {
+    page: 1,
+    lines: ['Packing Slip', 'Invoice # 0001'].map((text, index) => ({
+      text,
+      x: 0.1,
+      y: 0.1 + index * 0.06,
+      width: 0.3,
+      height: 0.02,
+      confidence: 0.99,
+    })),
+  };
+  const file = { id: 1, key: 'source-one', pageData: [page] };
+  const slip = { pages: [1] };
+  const analyze = jest.spyOn(packingSlipMatching, 'analyzePages');
+  try {
+    expect((await service.currentRowMatch(slip, file)).verified).toBe(true);
+    await service.currentRowMatch(slip, file);
+    expect(analyze).toHaveBeenCalledTimes(1);
+    candidates = [invoice, { ...invoice, id: 2 }];
+    expect((await service.currentRowMatch(slip, file)).verified).toBe(false);
+    expect(analyze).toHaveBeenCalledTimes(2);
+    candidates = [invoice];
+    page.lines[1].confidence = 0.4;
+    expect((await service.currentRowMatch(slip, file)).verified).toBe(false);
+    expect(analyze).toHaveBeenCalledTimes(3);
+    page.lines[1].confidence = 0.99;
+    file.key = 'source-two';
+    await service.currentRowMatch(slip, file);
+    expect(analyze).toHaveBeenCalledTimes(4);
+    organization = 'tenant-two';
+    await service.currentRowMatch(slip, file);
+    expect(analyze).toHaveBeenCalledTimes(5);
+    file.pageData.push({
+      ...page,
+      page: 2,
+      lines: page.lines.map((line) => ({
+        ...line,
+        text:
+          line.text === 'Packing Slip' ? 'Packing Slip Continued' : line.text,
+      })),
+    });
+    expect(await service.currentRowMatch(slip, file)).toBeUndefined();
+    expect(analyze).toHaveBeenCalledTimes(6);
+  } finally {
+    analyze.mockRestore();
+  }
 });
