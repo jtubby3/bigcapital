@@ -47,7 +47,7 @@ import { DialogsName } from '@/constants/dialogs';
 import { AttachmentFile } from '@/containers/Attachments/UploadAttachmentsPopoverContent';
 import { index as InvoicePdfPreviewDialog } from '@/containers/Dialogs/InvoicePdfPreviewDialog';
 import { useCustomer } from '@/hooks/query';
-import { useGetPresignedUrlAttachment } from '@/hooks/query/attachments';
+import { AttachmentPreviewDialog } from '@/containers/Attachments/AttachmentPreviewDialog';
 import { useAuthOrganizationId, useAuthUserId } from '@/hooks/state';
 import { useAbilityContext } from '@/hooks/utils';
 
@@ -55,8 +55,7 @@ function AttachmentList({ customerId }: { customerId: number }) {
   const query = useWorkspaceQuery<AttachmentFile[]>(
     `${customerId}/attachments`,
   );
-  const { mutateAsync: openFile } = useGetPresignedUrlAttachment();
-  const [error, setError] = useState(false);
+  const [preview, setPreview] = useState<AttachmentFile>();
   return (
     <div className={styles.detailsPanel}>
       {query.isLoading ? (
@@ -70,22 +69,7 @@ function AttachmentList({ customerId }: { customerId: number }) {
         query.data.map((file) => (
           <div className={styles.file} key={file.key}>
             <span>{file.originName}</span>
-            <Button
-              small
-              onClick={async () => {
-                setError(false);
-                try {
-                  const result = await openFile(file.key);
-                  window.open(
-                    result.presignedUrl,
-                    '_blank',
-                    'noopener,noreferrer',
-                  );
-                } catch {
-                  setError(true);
-                }
-              }}
-            >
+            <Button small onClick={() => setPreview(file)}>
               View file
             </Button>
           </div>
@@ -96,10 +80,11 @@ function AttachmentList({ customerId }: { customerId: number }) {
           <p>Open Edit customer to attach documents and images.</p>
         </div>
       )}
-      {error && (
-        <Callout intent="warning">
-          The file could not be opened. Please try again.
-        </Callout>
+      {preview && (
+        <AttachmentPreviewDialog
+          file={preview}
+          onClose={() => setPreview(undefined)}
+        />
       )}
     </div>
   );

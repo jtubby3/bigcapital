@@ -64,6 +64,7 @@ function CustomerFormFormikRoot({
     createCustomerMutate,
     isNewMode,
     isFormLoading,
+    isAttachmentsUploading,
   } = useCustomerFormContext();
 
   const initialValues = useMemo<CustomerFormValues>(() => {
@@ -92,6 +93,10 @@ function CustomerFormFormikRoot({
     formArgs: FormikHelpers<CustomerFormValues>,
   ) => {
     const { setSubmitting, resetForm } = formArgs;
+    if (isAttachmentsUploading) {
+      setSubmitting(false);
+      return;
+    }
     setSaveError(false);
 
     const onSuccess = () => {

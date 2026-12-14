@@ -37,6 +37,8 @@ type CustomerFormContextValue = {
   isCurrenciesLoading: boolean;
   isBranchesSuccess: boolean;
   isFormLoading: boolean;
+  isAttachmentsUploading: boolean;
+  setIsAttachmentsUploading: React.Dispatch<React.SetStateAction<boolean>>;
 
   setSubmitPayload: React.Dispatch<
     React.SetStateAction<CustomerFormSubmitPayload>
@@ -94,6 +96,7 @@ export function CustomerFormProvider({
   const [submitPayload, setSubmitPayload] = useState<CustomerFormSubmitPayload>(
     {},
   );
+  const [isAttachmentsUploading, setIsAttachmentsUploading] = useState(false);
 
   const { mutateAsync: editCustomerMutate } = useEditCustomer();
   const { mutateAsync: createCustomerMutate } = useCreateCustomer();
@@ -117,6 +120,8 @@ export function CustomerFormProvider({
     isCurrenciesLoading,
     isBranchesSuccess,
     isFormLoading,
+    isAttachmentsUploading,
+    setIsAttachmentsUploading,
 
     setSubmitPayload,
     editCustomerMutate,

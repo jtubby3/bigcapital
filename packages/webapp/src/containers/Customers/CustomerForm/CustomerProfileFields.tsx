@@ -11,6 +11,7 @@ import { useState } from 'react';
 import { Box, FFormGroup, FInputGroup, Can } from '@/components';
 import { CustomerFormSectionTitle } from './CustomerFormSectionTitle';
 import { CustomerFormValues } from './utils';
+import { customerAttachmentKeys } from './customerAttachmentKeys';
 import { useCustomerFormContext } from './CustomerFormProvider';
 import { useWorkspaceQuery } from '../CustomerWorkspace/useCustomerWorkspace';
 import { useCustomerTypes } from '../CustomerTypes/useCustomerTypes';
@@ -294,7 +295,7 @@ export function CustomerShippingSameAsBilling() {
 }
 export function CustomerAttachmentsFields() {
   const { values, setFieldValue } = useFormikContext<CustomerFormValues>();
-  const { customerId } = useCustomerFormContext();
+  const { customerId, setIsAttachmentsUploading } = useCustomerFormContext();
   const { data: files, isError } = useWorkspaceQuery<AttachmentFile[]>(
     `${customerId}/attachments`,
     !!customerId,
@@ -303,7 +304,8 @@ export function CustomerAttachmentsFields() {
   const keys = values.customerProfile.attachmentKeys || [];
   const value = [...(files || []), ...uploaded].filter(
     (file, i, all) =>
-      keys.includes(file.key) && all.findIndex((f) => f.key === file.key) === i,
+      (file.loading || keys.includes(file.key)) &&
+      all.findIndex((f) => f.key === file.key) === i,
   );
   return (
     <Can I="Create" a={AbilitySubject.Attachment}>
@@ -318,10 +320,11 @@ export function CustomerAttachmentsFields() {
           value={value}
           onChange={(next) => {
             setUploaded(next);
-            setFieldValue('customerProfile.attachmentKeys', [
-              ...keys.filter((key) => !value.some((file) => file.key === key)),
-              ...next.map((file) => file.key),
-            ]);
+            setIsAttachmentsUploading(next.some((file) => file.loading));
+            setFieldValue(
+              'customerProfile.attachmentKeys',
+              customerAttachmentKeys(keys, value, next),
+            );
           }}
         />
       </Box>
