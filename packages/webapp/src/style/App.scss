@@ -272,7 +272,8 @@ html[lang^='ar'] {
       display: grid;
       place-items: center;
     }
-    embed {
+    embed,
+    iframe {
       display: block;
       position: absolute;
       inset: 0;

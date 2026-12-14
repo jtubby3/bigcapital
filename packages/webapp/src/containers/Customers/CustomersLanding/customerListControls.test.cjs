@@ -306,8 +306,12 @@ test('Customer pagination clears selection and identifies rows by customer ID', 
   );
   assert.equal(tableProps.getRowId({ id: 12 }, 0), '12');
   assert.equal(tableProps.getRowId({ id: 99 }, 0), '99');
+  tableProps.onSelectedRowsChange([{ original: { id: 12 } }]);
+  assert.deepEqual(selected, [], 'Unchanged selection must not dispatch a Redux update');
+  tableProps.onSelectedRowsChange([{ original: { id: 99 } }]);
+  assert.deepEqual(selected, [[99]], 'Changed selection updates the Redux mirror');
   tableProps.onFetchData({ pageIndex: 1, pageSize: 20, sortBy: [] });
-  assert.deepEqual(selected, [[]]);
+  assert.deepEqual(selected, [[99], []]);
   assert.equal(
     tableProps.autoResetSelectedRows,
     true,
@@ -352,4 +356,13 @@ test('Customer row height uses the registered server preference', () => {
   });
   find(tree, (item) => item.type === 'DashboardRowsHeightButton').props.onChange('small');
   assert.deepEqual(saved, [{ options: [{ group: 'customers', key: 'table_size', value: 'small' }] }]);
+});
+
+test('PDF preview uses a frame allowed by the staging security policy', () => {
+  const { PdfDocumentPreview } = load('components/PdfPreview/index.tsx');
+  const html = renderToStaticMarkup(React.createElement(PdfDocumentPreview, {
+    url: 'blob:http://staging.example/test', width: 1000, height: 760, isLoading: false,
+  }));
+  assert.ok(html.includes('<iframe'), 'Staging blocks embedded objects but allows PDF frames');
+  assert.ok(!html.includes('<embed'));
 });
