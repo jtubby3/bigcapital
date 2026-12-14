@@ -232,3 +232,143 @@ const confirm = (tree) =>
   console.error(error);
   process.exitCode = 1;
 });
+
+function pageFunction(name, environment = {}) {
+  let found;
+  const visit = (node) => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === name)
+      found = node;
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  assert.ok(found, `${name} implements verified-only batch attachment`);
+  const code = ts.transpileModule(found.getText(source), {
+    compilerOptions: { target: ts.ScriptTarget.ES2020 },
+  }).outputText;
+  return new Function(...Object.keys(environment), `${code}; return ${name};`)(
+    ...Object.values(environment),
+  );
+}
+(async () => {
+  const verifiedInvoiceMatch = pageFunction('verifiedInvoiceMatch');
+  const verifiedBatchMatches = pageFunction('verifiedBatchMatches', {
+    verifiedInvoiceMatch,
+  });
+  const base = {
+    id: 1,
+    fileId: 1,
+    pages: [1],
+    version: 3,
+    status: 'review',
+    evidence: {
+      verified: true,
+      invoiceId: 42,
+      candidates: [{ invoiceId: 42, invoiceNo: '17', customerName: 'Example' }],
+    },
+  };
+  const batch = {
+    id: 18,
+    files: [
+      { id: 1, status: 'ready' },
+      { id: 2, status: 'processing' },
+    ],
+    slips: [
+      base,
+      { ...base, id: 2 },
+      { ...base, id: 3, evidence: { ...base.evidence, verified: false } },
+      {
+        ...base,
+        id: 4,
+        evidence: { ...base.evidence, paddleSuggestion: true },
+      },
+      { ...base, id: 5, status: 'attached', invoiceId: 42 },
+      { ...base, id: 6, status: 'ignored' },
+      { ...base, id: 7, fileId: 2 },
+      {
+        ...base,
+        id: 8,
+        existingAttachment: { invoiceId: 42, invoiceNo: '17' },
+      },
+    ],
+  };
+  const unchanged = JSON.stringify(batch);
+  assert.deepEqual(
+    verifiedBatchMatches(batch).map(({ slip }) => slip.id),
+    [1, 2],
+  );
+  assert.deepEqual(verifiedBatchMatches({ ...batch, cancelled: true }), []);
+  assert.deepEqual(verifiedBatchMatches({ ...batch, scanOnly: true }), []);
+  assert.equal(
+    JSON.stringify(batch),
+    unchanged,
+    'Selecting verified rows must not mutate the batch',
+  );
+  async function bulk(current, post, canEdit = true) {
+    const calls = [],
+      errors = [],
+      messages = [],
+      progress = [];
+    const attach = pageFunction('attachAllMatched', {
+      current,
+      canEdit,
+      busy: false,
+      verifiedBatchMatches,
+      setBulkProgress: (value) => progress.push(value),
+      setBulkMessage: (value) => messages.push(value),
+      run: async (action) => {
+        try {
+          await action();
+        } catch (error) {
+          errors.push(error.message);
+        }
+      },
+      api: {
+        post: async (...args) => {
+          calls.push(args);
+          return post(...args);
+        },
+      },
+      packingSlipError: (error) => error.message,
+    });
+    await attach();
+    return { calls, errors, messages, progress };
+  }
+  const success = await bulk(batch, async (path) => ({
+    status: path.includes('/1/') ? 'attached' : 'duplicate',
+  }));
+  assert.deepEqual(
+    success.calls.map(([path]) => path),
+    ['/slips/1/attach-match', '/slips/2/attach-match'],
+  );
+  assert.deepEqual(success.messages.at(-1), {
+    batchId: 18,
+    total: 2,
+    attached: 1,
+    duplicates: 1,
+  });
+  assert.equal(success.progress.at(-1), undefined);
+  const partial = await bulk(
+    { ...batch, slips: [base, { ...base, id: 2 }, { ...base, id: 9 }] },
+    async (path) => {
+      if (path.includes('/2/')) throw Error('Match changed');
+      return { status: 'attached' };
+    },
+  );
+  assert.equal(
+    partial.calls.length,
+    2,
+    'Stop safely when a match fails revalidation',
+  );
+  assert.match(partial.errors[0], /Attached 1 of 3/);
+  assert.equal(
+    (await bulk(batch, async () => {}, false)).calls.length,
+    0,
+    'Read-only users cannot bulk attach',
+  );
+  console.log(
+    'Bulk attachment checks passed: verified-only selection, sequential guarded requests, progress, duplicate summary and safe partial failure.',
+  );
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
