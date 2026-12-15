@@ -13,6 +13,8 @@ import { useUploadAttachments } from '@/hooks/query/attachments';
 import { useUncontrolled } from '@/hooks/useUncontrolled';
 import { formatBytes } from '@/utils/format-bytes';
 
+const MAX_ATTACHMENT_MB = 25;
+
 export interface AttachmentFile {
   originName: string;
   key: string;
@@ -75,13 +77,9 @@ export function UploadAttachmentsPopoverContent({
   };
 
   // Handle change dropzone.
-  const handleChangeDropzone = async (file: File | null) => {
-    if (!file) {
-      return;
-    }
+  const uploadFile = async (file: File) => {
     const formData = new FormData();
     const key = `upload-${Date.now()}-${++uploadId.current}`;
-    setUploadError('');
 
     formData.append('file', file);
     formData.append('internalKey', key);
@@ -110,9 +108,8 @@ export function UploadAttachmentsPopoverContent({
       changeFiles(
         filesRef.current.filter((localFile) => localFile.key !== key),
       );
-      setUploadError(
-        `${file.name} could not be uploaded. Choose the file again to retry.`,
-      );
+      const message = `${file.name} could not be uploaded. Choose the file again to retry.`;
+      setUploadError((previous) => [previous, message].filter(Boolean).join(' '));
     }
   };
 
@@ -127,8 +124,13 @@ export function UploadAttachmentsPopoverContent({
             title={''}
             subtitle={'Drag and drop file here or choose file'}
             classNames={{ root: styles.dropzoneRoot }}
-            onChange={handleChangeDropzone}
             dropzoneProps={{
+              multiple: true,
+              onDrop: (files) => {
+                setUploadError('');
+                return Promise.all(files.map(uploadFile));
+              },
+              maxSize: MAX_ATTACHMENT_MB * 1_000_000,
               accept: [
                 MIME_TYPES.doc,
                 MIME_TYPES.docx,
@@ -140,7 +142,7 @@ export function UploadAttachmentsPopoverContent({
             {...dropzoneFieldProps}
           />
           <Group className={styles.hintText}>
-            <Box>Maximum: 25MB</Box>
+            <Box>Maximum: {MAX_ATTACHMENT_MB} MB per file</Box>
           </Group>
           {uploadError && (
             <Callout intent="danger" role="alert">
