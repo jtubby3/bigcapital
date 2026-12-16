@@ -242,7 +242,8 @@ export class VendorInvoiceScanService {
         await this.db()(FILES).where({ id: file.id }).update({ pageCount: result.length });
       }
       await reportProgress?.({ stage: 'matching' });
-      const parsed = parseVendorInvoice(pages);
+      const items = await this.scanItems(this.db());
+      const parsed = parseVendorInvoice(pages, items);
       if (parsed.blocked) {
         await this.db()(SCANS).where({ ...expected, status: 'processing' }).update({
           status: 'failed', version: version + 1,
@@ -274,7 +275,7 @@ export class VendorInvoiceScanService {
         review.currency ||= vendor.currencyCode;
         const organization = await this.tenancy.getTenantMetadata();
         if (review.currency === organization?.baseCurrency) review.exchangeRate = '1';
-        await this.suggest(review);
+        await this.suggest(review, this.db(), items);
       }
       await this.db()(SCANS).where({ ...expected, status: 'processing' }).update({
         status: 'review', version: version + 1, review: JSON.stringify(normalizeForStorage(review)),
@@ -292,12 +293,17 @@ export class VendorInvoiceScanService {
     return ['pjp', 'pennjerseypaper', 'pennjerseypaperco', 'pennjerseypapercompany'].includes(vendorNameKey(value));
   }
 
-  private async suggest(review: Review, sql: Knex = this.db()) {
+  private scanItems(sql: Knex) {
+    return sql('items').where({ type: 'inventory', purchasable: true })
+      .select('id', 'name', 'code', 'purchaseDescription');
+  }
+
+  private async suggest(review: Review, sql: Knex, catalog?: Pick<Item, 'id' | 'name' | 'code'>[]) {
     const vendor = await sql('contacts').where({ id: review.vendorId, contactService: 'vendor' }).first();
     if (!vendor) return;
     const mappings = await sql(MATCHES).where({ vendorId: vendor.id })
       .whereIn('codeHash', review.lines.filter(line => line.code).map(line => hash(line.code)));
-    const items = await sql('items').where({ type: 'inventory', purchasable: true }).select('id', 'name', 'code');
+    const items = catalog ?? await this.scanItems(sql);
     for (const line of review.lines) {
       if (line.removed || line.itemId || !line.code) continue;
       const match = mappings.find(mapping => mapping.code === line.code);

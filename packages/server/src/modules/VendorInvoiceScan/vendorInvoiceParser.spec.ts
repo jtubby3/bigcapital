@@ -230,6 +230,46 @@ describe('vendor invoice extraction', () => {
     expect(parseVendorInvoice([page]).lines[0].description).toBe('CLEA R OUN D');
   });
 
+  it.each([
+    ['LINER ECOFRES', 'H', 'LINER ECOFRESH'],
+    ['CUP SIZE', 'L', 'CUP SIZE L'],
+    ['PLASTIC TYPE', 'R', 'PLASTIC TYPE R'],
+    ['WIPES GRADE', 'A', 'WIPES GRADE A'],
+    ['SOUP SPOON', 'PP', 'SOUP SPOON PP'],
+  ])('handles a final fragment at the column edge of %s', (first, second, expected) => {
+    const page = invoice();
+    Object.assign(page.lines.find(line => line.text === 'Cups')!, { text: first, width: .178 });
+    page.lines.push(cell(second, .20, .492, .01));
+    expect(parseVendorInvoice([page]).lines[0].description).toBe(expected);
+  });
+
+  it('leaves a short line and lone letter alone away from the edge', () => {
+    const page = invoice();
+    page.lines.push(cell('R', .20, .492, .01));
+    expect(parseVendorInvoice([page]).lines[0].description).toBe('Cups R');
+  });
+
+  it('uses intact words on another page and in the catalog, confined to this scan', () => {
+    const page = invoice();
+    page.lines.find(line => line.text === 'Cups')!.text = 'TOWEL MICROF';
+    page.lines.push(cell('IBER AQUA', .20, .492), cell('GUARD', .20, .502));
+    const other = invoice();
+    other.page = 2;
+    other.lines.find(line => line.text === 'Cups')!.text = 'Cloth Microfiber blue';
+    const catalog = [{ name: 'Wipes', purchaseDescription: 'AquaGuard 10 CS' }];
+    expect(parseVendorInvoice([page, other], catalog).lines[0].description)
+      .toBe('TOWEL MICROFIBER AQUAGUARD');
+    expect(parseVendorInvoice([page]).lines[0].description).toBe('TOWEL MICROF IBER AQUA GUARD');
+  });
+
+  it('uses product names without joining real words or same-line tokens', () => {
+    const page = invoice();
+    page.lines.find(line => line.text === 'Cups')!.text = 'PREMIUM THER';
+    page.lines.push(cell('MOFLEX PAPER TOWEL', .20, .492));
+    expect(parseVendorInvoice([page], [{ name: 'Thermoflex Papertowel' }]).lines[0].description)
+      .toBe('PREMIUM THERMOFLEX PAPER TOWEL');
+  });
+
   it('keeps long descriptions and wrapped packs inside their product boundary', () => {
     const page = invoice();
     page.lines = page.lines.filter(line => line.y !== .52);
