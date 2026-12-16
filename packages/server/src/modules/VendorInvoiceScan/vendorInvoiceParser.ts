@@ -179,6 +179,38 @@ interface Column {
   right: number;
 }
 
+// The printed form can split a word at any letter. Keep ambiguous breaks as spaces.
+const productWords = new Set([
+  'ANTIBACTERIAL', 'BLACK', 'BROWN', 'CLEAR', 'COMPARTMENT', 'CONTAINER', 'CUTLERY',
+  'DEODORIZER', 'DISPOSABLE', 'ESSENTIALS', 'FOODSERVICE', 'GAUGE', 'HEAVY',
+  'KLEENLINE', 'LAMINATED', 'MANGO', 'MEDIUM', 'NAPKIN', 'PACK', 'PLASTIC',
+  'POLYPROPYLENE', 'RINSE', 'ROUND', 'SANITIZER', 'SMART', 'SOUFFLE', 'SQUAT',
+  'TRANSLUCENT', 'UNLAMINATED', 'URINAL', 'WEIGHT', 'WHITE',
+]);
+
+function joinsDescriptionBreak(previous: RecognizedLine, current: RecognizedLine) {
+  const gap = centerY(current) - centerY(previous);
+  if (gap <= 0 || gap > .02 || sameRow(previous, current) ||
+    Math.abs(current.x - previous.x) > .012) return false;
+
+  const left = previous.text;
+  const right = current.text;
+  const prefix = left.match(/[a-z]+$/i)?.[0];
+  const suffix = right.match(/^[a-z]+/i)?.[0];
+  if (prefix && suffix && productWords.has((prefix + suffix).toUpperCase())) return true;
+
+  // Preserve separate counts. Only join numeric fragments with dimension or unit evidence.
+  return (/\d[xX]$/.test(left) && /^\d/.test(right)) ||
+    (/\d[xX]\d+\.\d*$/.test(left) && /^\d+[xX]\d/.test(right)) ||
+    (/\d$/.test(left) && /^\/(?:BX|CS|PK|EA)\b/i.test(right));
+}
+
+function descriptionText(cells: RecognizedLine[]) {
+  return cells.map((cell, index) =>
+    (index && !joinsDescriptionBreak(cells[index - 1], cell) ? ' ' : '') + cell.text,
+  ).join('');
+}
+
 function readTable(page: ScanPage, pjp: boolean): VendorInvoiceLine[] {
   const lines = [...page.lines].sort((a, b) => a.y - b.y || a.x - b.x);
   const headings = lines.find((line) =>
@@ -343,11 +375,9 @@ function readTable(page: ScanPage, pjp: boolean): VendorInvoiceLine[] {
           printed.map((cell) => cell.text).join('').replace(/\s/g, '').length >=
           visual.text.replace(/\s/g, '').length);
       });
-    const description = (completePrintedDescription ? printedDescription : visualDescription)
-      .map((cell) => cell.text).join(' ');
-    if (completePrintedDescription && description !== visualDescription.map((cell) => cell.text).join(' ')) {
-      usedTextLayer = true;
-    }
+    const visualText = descriptionText(visualDescription);
+    const description = completePrintedDescription ? descriptionText(printedDescription) : visualText;
+    if (completePrintedDescription && description !== visualText) usedTextLayer = true;
     let code = field('code', (value) => vendorCode.test(value) ? value : '', true);
     const codeCells = continuations.filter((cell) => columnOf(cell) === 'code');
     if (pjp && (/[A-Z]/i.test(code) || code.length < 6) && codeCells.length > 1 &&

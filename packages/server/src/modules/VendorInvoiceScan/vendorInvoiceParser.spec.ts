@@ -163,7 +163,7 @@ describe('vendor invoice extraction', () => {
     }]);
     expect(scan.lines).toHaveLength(2);
     expect(scan.lines[0]).toMatchObject({
-      description: 'LID SOUFFLE 2oz PET CLEA R',
+      description: 'LID SOUFFLE 2oz PET CLEAR',
       shipped: '2', unitPrice: '63.40', amount: '126.80',
     });
     expect(scan.lines[0].description).not.toContain('2500');
@@ -191,6 +191,43 @@ describe('vendor invoice extraction', () => {
       }]);
       expect(scan.lines[0].description).toBe(description.text);
     }
+  });
+
+  it.each([
+    ['VB URINAL SCREEN MANG', 'O 30 DAYS DEODORIZER', 'VB URINAL SCREEN MANGO 30 DAYS DEODORIZER'],
+    ['PLATE 3-COMPAR', 'TMENT UNLAMINATED', 'PLATE 3-COMPARTMENT UNLAMINATED'],
+    ['Cold cup translu', 'cent PS CONEX', 'Cold cup translucent PS CONEX'],
+    ['LINER 8x8x', '3 3-COMP WHITE', 'LINER 8x8x3 3-COMP WHITE'],
+    ['BAG 13x6.7', '5x17 80LB', 'BAG 13x6.75x17 80LB'],
+    ['DEODORIZER 10', '/BX', 'DEODORIZER 10/BX'],
+    ['2oz', 'PP CLEAR', '2oz PP CLEAR'],
+    ['RED MARKET', 'PRO', 'RED MARKET PRO'],
+    ['LOTION', 'CLEAN & SOFT', 'LOTION CLEAN & SOFT'],
+    ['BOX 12', '24 COUNT', 'BOX 12 24 COUNT'],
+    ['PAPER', 'TOWEL', 'PAPER TOWEL'],
+  ])('reconstructs OCR description breaks between %s and %s', (first, second, expected) => {
+    const page = invoice();
+    page.lines.find(line => line.text === 'Cups')!.text = first;
+    page.lines.push(cell(second, .20, .492));
+    const scan = parseVendorInvoice([page]);
+    expect(scan.lines[0].description).toBe(expected);
+    expect(scan.lines[1].description).toBe('Other product');
+  });
+
+  it('joins both breaks in a three-line description, leaving a separate substitution note intact', () => {
+    const page = invoice();
+    page.lines.find(line => line.text === 'Cups')!.text = 'CUTLERY HE';
+    page.lines.push(cell('AVY WEIGHT WHITE SM', .20, .49), cell('ART', .20, .50),
+      cell('*This item is a sub for 112407', .16, .51));
+    expect(parseVendorInvoice([page]).lines[0].description)
+      .toBe('CUTLERY HEAVY WEIGHT WHITE SMART *This item is a sub for 112407');
+  });
+
+  it('does not rewrite same-line fragments or unaligned notes', () => {
+    const page = invoice();
+    page.lines.find(line => line.text === 'Cups')!.text = 'CLEA';
+    page.lines.push(cell('R', .28, .48), cell('OUN', .20, .492), cell('D', .16, .503));
+    expect(parseVendorInvoice([page]).lines[0].description).toBe('CLEA R OUN D');
   });
 
   it('keeps long descriptions and wrapped packs inside their product boundary', () => {
