@@ -27,7 +27,7 @@ import { SettingsStore } from '../Settings/SettingsStore';
 import { parseVendorInvoice, pjpMatches } from './vendorInvoiceParser';
 import { OptionKind, Review, Scan, ScanFileInput, VendorScanProgress } from './vendorScanTypes';
 import { emptyReview, normalizeReview } from './vendorScanReview';
-import { reconcileInvoice } from './vendorScanAccounting';
+import { reconcileInvoice, verifiedMatchIndexes } from './vendorScanAccounting';
 import { descriptionWords, rankItemSuggestions } from './vendorScanSuggestions';
 
 export const VENDOR_SCAN_QUEUE = 'vendor-invoice-scan';
@@ -86,10 +86,26 @@ export class VendorInvoiceScanService {
   private async view(row: any): Promise<Scan> {
     const { id, name, status, version, billId, error } = row;
     const progress = status === 'processing' ? await this.scanProgress(id, version) : undefined;
+    const review = this.review(row);
+    let verifiedLineIndexesForReview: number[] | undefined;
+    if (status === 'review' && review.vendorId &&
+      review.lines.some(line => !line.removed && !line.confirmed && line.itemId && !line.attention)) {
+      // Re-resolve against current vendor links on copies. Never write inferred
+      // confirmations or case conversions back into a saved review.
+      const lines = review.lines.map(line => ({
+        ...line, itemId: null, casesPerUnit: '',
+      }));
+      const sql = this.db();
+      const items = await sql('items').where({ type: 'inventory', purchasable: true, active: true })
+        .select('id', 'name', 'code');
+      await this.suggest({ ...review, lines }, sql, items);
+      verifiedLineIndexesForReview = verifiedMatchIndexes(review, lines);
+    }
     return {
       id, name, status, version, billId, error,
       ...(progress && { progress }),
-      review: this.review(row),
+      verifiedLineIndexes: verifiedLineIndexesForReview,
+      review,
       files: await this.db()(FILES).where({ scanId: id }).select('id', 'name', 'pageCount').orderBy('id'),
     };
   }

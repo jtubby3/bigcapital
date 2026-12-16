@@ -1,4 +1,4 @@
-import { reconcileInvoice } from './vendorScanAccounting';
+import { reconcileInvoice, verifiedMatchIndexes } from './vendorScanAccounting';
 import { Review } from './vendorScanTypes';
 
 const review: Review = {
@@ -94,5 +94,40 @@ describe('vendor invoice accounting', () => {
     });
     expect(result.entries).toEqual([]);
     expect(result.issues).toContain('Add at least one inventory line.');
+  });
+});
+
+describe('verified product matches', () => {
+  const line = { ...review.lines[0], confirmed: false };
+  const draft = { ...review, lines: [line] };
+
+  it('uses current prices and a live vendor match without persisting confirmation', () => {
+    const current = { ...line, unitPrice: '15.00', amount: '30.00' };
+    expect(verifiedMatchIndexes({ ...draft, lines: [current] }, [line])).toEqual([0]);
+    expect(current.confirmed).toBe(false);
+    expect(verifiedMatchIndexes({ ...draft, vendorId: null }, [line])).toEqual([]);
+  });
+
+  it.each([
+    { removed: true }, { confirmed: true }, { itemId: null }, { fileId: 0 },
+    { page: 0 }, { code: '' }, { pack: '' }, { casesPerUnit: '' },
+    { casesPerUnit: '2' }, { unitPrice: '0' }, { amount: '27.99' },
+    { shipped: '0' }, { attention: 'Check low-confidence values.' },
+    { description: 'This item is a sub for 1234' },
+  ])('holds out a changed or uncertain row %j', (patch) => {
+    const lines = [{ ...line, ...patch }];
+    expect(verifiedMatchIndexes({ ...draft, lines }, [line])).toEqual([]);
+  });
+
+  it.each([
+    { itemId: undefined }, { itemId: 99 }, { casesPerUnit: '' },
+    { attention: 'The vendor billing unit or pack changed.' },
+  ])('requires a matching vendor link and conversion %j', (patch) => {
+    expect(verifiedMatchIndexes(draft, [{ ...line, ...patch }])).toEqual([]);
+  });
+
+  it('preserves the original indexes and rejects unrepresentable case quantities', () => {
+    const lines = [{ ...line, casesPerUnit: '0.00001' }, line, { ...line, removed: true }];
+    expect(verifiedMatchIndexes({ ...draft, lines }, lines)).toEqual([1]);
   });
 });

@@ -186,7 +186,8 @@ export function VendorScanReview({
   const previewHeading = useRef<HTMLHeadingElement>(null);
   const [picker, setPicker] = useState<Picker>();
   const [selection, setSelection] = useState<PageSelection>();
-  const [lineIndex, setLineIndex] = useState(0);
+  const [selectedIndex, setLineIndex] = useState(0);
+  const [reviewOnly, setReviewOnly] = useState(false);
   const [names, setNames] = useState<
     Partial<
       Record<
@@ -202,7 +203,37 @@ export function VendorScanReview({
   const suggestionsId = useId();
   const lineEditor = useRef<HTMLDivElement>(null);
   const lineList = useRef<HTMLUListElement>(null);
+  // Verification belongs to the saved version. Editing any row replaces
+  // its object, so it cannot inherit eligibility from an earlier selection.
+  const verified = new Set(!stale ? scan.verified_line_indexes : []);
+  const statuses = review.lines.map((entry, index) => {
+    if (entry.removed) return 'Removed';
+    if (!entry.item_id) return 'Unmatched';
+    if (entry.confirmed && Number(entry.cases_per_unit) > 0) return 'Confirmed';
+    if (
+      !entry.confirmed &&
+      verified.has(index) &&
+      review.vendor_id === saved.review.vendor_id &&
+      entry === saved.review.lines[index]
+    )
+      return 'Matched';
+    return 'Needs review';
+  });
+  const matchedCount = statuses.filter((status) => status === 'Matched').length;
+  const exceptions = statuses.flatMap((status, index) =>
+    status === 'Needs review' || status === 'Unmatched' ? [index] : [],
+  );
+  const visible = reviewOnly
+    ? exceptions
+    : review.lines.map((_, index) => index);
+  const lineIndex = visible.includes(selectedIndex)
+    ? selectedIndex
+    : (visible[0] ?? -1);
+  const position = visible.indexOf(lineIndex);
   const line = review.lines[lineIndex];
+  useEffect(() => {
+    if (lineIndex >= 0 && selectedIndex !== lineIndex) selectLine(lineIndex);
+  }, [selectedIndex, lineIndex]);
   const code = line?.code.trim() || '';
   const description = line?.description.trim() || '';
   const [search, setSearch] = useState({ code, description });
@@ -299,7 +330,7 @@ export function VendorScanReview({
   function stepLine(index: number) {
     selectLine(index);
     const list = lineList.current;
-    const entry = list?.children.item(index);
+    const entry = list?.children.item(visible.indexOf(index));
     if (!list || !entry) return;
     const listRect = list.getBoundingClientRect();
     const entryRect = entry.getBoundingClientRect();
@@ -308,6 +339,17 @@ export function VendorScanReview({
     } else if (entryRect.bottom > listRect.bottom) {
       list.scrollTop += entryRect.bottom - listRect.bottom;
     }
+  }
+
+  function confirmVerified() {
+    if (busy || stale || !matchedCount) return;
+    update({
+      lines: review.lines.map((entry, index) =>
+        statuses[index] === 'Matched'
+          ? { ...entry, confirmed: true, remember: false }
+          : entry,
+      ),
+    });
   }
 
   function chooseVendor() {
@@ -580,7 +622,7 @@ export function VendorScanReview({
                 on a row to restore it.
               </p>
             )}
-            {line ? (
+            {review.lines.length > 0 && (
               <>
                 <div className={styles.progress}>
                   <p id={matchProgressId}>
@@ -592,66 +634,91 @@ export function VendorScanReview({
                     max={Math.max(1, activeLines.length)}
                   />
                 </div>
+                <div className={styles.matchActions}>
+                  <div className={styles.row}>
+                    <span role="status">
+                      {matchedCount} matched · {exceptions.length} to review
+                    </span>
+                    <Button
+                      icon="tick-circle"
+                      intent="success"
+                      outlined
+                      disabled={!matchedCount || busy || stale}
+                      onClick={confirmVerified}
+                    >
+                      Confirm all verified matches
+                    </Button>
+                  </div>
+                  <Check checked={reviewOnly} onChange={setReviewOnly}>
+                    Show only items needing review
+                  </Check>
+                </div>
+              </>
+            )}
+            {line ? (
+              <>
                 <ul
                   className={styles.lineList}
                   aria-label="Invoice item lines"
                   ref={lineList}
                 >
-                  {review.lines.map((entry, index) => (
-                    <li
-                      key={index}
-                      className={entry.removed ? styles.removedLine : undefined}
-                    >
-                      <button
-                        type="button"
-                        className={styles.selectLine}
-                        aria-pressed={lineIndex === index}
-                        onClick={(event) => {
-                          selectLine(index);
-                          if (event.detail === 0) lineEditor.current?.focus();
-                        }}
+                  {visible.map((index) => {
+                    const entry = review.lines[index];
+                    const status = statuses[index];
+                    return (
+                      <li
+                        key={index}
+                        className={
+                          entry.removed ? styles.removedLine : undefined
+                        }
                       >
-                        <span className={styles.itemText}>
-                          <strong>
-                            {entry.description || entry.code || 'New line'}
-                          </strong>
-                          <small>
-                            {entry.code || 'No vendor code'}
-                            {entry.shipped &&
-                              ` · Qty ${entry.shipped} ${entry.billing_unit}`}
-                            {entry.amount &&
-                              ` · ${money(entry.amount, review.currency)}`}
-                          </small>
-                        </span>
-                        <span
-                          className={
-                            entry.removed
-                              ? styles.lineStatus
-                              : entry.confirmed && entry.item_id
-                                ? styles.confirmed
-                                : styles.lineStatus
-                          }
+                        <button
+                          type="button"
+                          className={styles.selectLine}
+                          aria-pressed={lineIndex === index}
+                          onClick={(event) => {
+                            selectLine(index);
+                            if (event.detail === 0) lineEditor.current?.focus();
+                          }}
                         >
-                          {entry.removed
-                            ? 'Removed'
-                            : entry.confirmed && entry.item_id
-                              ? 'Confirmed'
-                              : entry.item_id
-                                ? 'Review'
-                                : 'Unmatched'}
-                        </span>
-                      </button>
-                      <Button
-                        minimal
-                        icon={entry.removed ? 'undo' : 'trash'}
-                        intent={entry.removed ? 'none' : 'danger'}
-                        aria-label={`${entry.removed ? 'Undo removal of' : 'Remove'} line ${index + 1}${entry.code ? ` · ${entry.code}` : ''}`}
-                        onClick={() => toggleRemoval(index)}
-                      >
-                        {entry.removed ? 'Undo removal' : undefined}
-                      </Button>
-                    </li>
-                  ))}
+                          <span className={styles.itemText}>
+                            <strong>
+                              {entry.description || entry.code || 'New line'}
+                            </strong>
+                            <small>
+                              {entry.code || 'No vendor code'}
+                              {entry.shipped &&
+                                ` · Qty ${entry.shipped} ${entry.billing_unit}`}
+                              {entry.amount &&
+                                ` · ${money(entry.amount, review.currency)}`}
+                            </small>
+                          </span>
+                          <span
+                            className={
+                              status === 'Matched' || status === 'Confirmed'
+                                ? styles.confirmed
+                                : status === 'Needs review'
+                                  ? styles.needsReview
+                                  : status === 'Unmatched'
+                                    ? styles.unmatched
+                                    : styles.lineStatus
+                            }
+                          >
+                            {status}
+                          </span>
+                        </button>
+                        <Button
+                          minimal
+                          icon={entry.removed ? 'undo' : 'trash'}
+                          intent={entry.removed ? 'none' : 'danger'}
+                          aria-label={`${entry.removed ? 'Undo removal of' : 'Remove'} line ${index + 1}${entry.code ? ` · ${entry.code}` : ''}`}
+                          onClick={() => toggleRemoval(index)}
+                        >
+                          {entry.removed ? 'Undo removal' : undefined}
+                        </Button>
+                      </li>
+                    );
+                  })}
                 </ul>
                 <div
                   className={styles.lineEditor}
@@ -679,15 +746,15 @@ export function VendorScanReview({
                           small
                           icon="chevron-left"
                           aria-label="Previous item"
-                          disabled={lineIndex === 0}
-                          onClick={() => stepLine(lineIndex - 1)}
+                          disabled={position === 0}
+                          onClick={() => stepLine(visible[position - 1])}
                         />
                         <Button
                           small
                           icon="chevron-right"
                           aria-label="Next item"
-                          disabled={lineIndex === review.lines.length - 1}
-                          onClick={() => stepLine(lineIndex + 1)}
+                          disabled={position === visible.length - 1}
+                          onClick={() => stepLine(visible[position + 1])}
                         />
                       </ButtonGroup>
                     </div>
@@ -705,6 +772,13 @@ export function VendorScanReview({
                     <p className={styles.selectedDescription}>
                       {line.description || 'New invoice line'}
                     </p>
+                    {statuses[lineIndex] === 'Needs review' &&
+                      !Number(line.cases_per_unit) && (
+                        <Callout className={styles.spaced} intent="warning">
+                          Verify how many inventory cases each billed unit
+                          represents.
+                        </Callout>
+                      )}
                     {line.attention && (
                       <Callout className={styles.spaced} intent="warning">
                         {line.attention}
@@ -868,12 +942,7 @@ export function VendorScanReview({
                         />
                       </div>
                     </details>
-                    {line.confirmed && !line.cases_per_unit && (
-                      <p className={styles.caseSummary}>
-                        Verify the case conversion before recording this
-                        purchase.
-                      </p>
-                    )}
+
                     {values && (
                       <p className={styles.caseSummary}>
                         <strong>{values.quantity} cases</strong> ·{' '}
@@ -883,6 +952,10 @@ export function VendorScanReview({
                   </fieldset>
                 </div>
               </>
+            ) : reviewOnly ? (
+              <p role="status">
+                No items need review. Clear the filter to see all lines.
+              </p>
             ) : (
               <p>
                 Check the original invoice and add any product lines that could

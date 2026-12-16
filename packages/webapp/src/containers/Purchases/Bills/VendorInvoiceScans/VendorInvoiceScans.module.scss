@@ -445,7 +445,22 @@
   }
 }
 
+.matchActions {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0;
+  font-size: 13px;
+
+  button {
+    white-space: normal;
+    min-height: 36px;
+    max-width: 100%;
+  }
+}
+
 .lineStatus,
+.needsReview,
+.unmatched,
 .confirmed {
   font-size: 11px;
   font-weight: 500;
@@ -455,7 +470,24 @@
   white-space: nowrap;
 }
 
+.needsReview {
+  background: #d99e0b20;
+  color: #854a0e;
+  :global(.bp4-dark) & {
+    color: #ffc26b;
+  }
+}
+
+.unmatched {
+  background: #cd424620;
+  color: #ac2f33;
+  :global(.bp4-dark) & {
+    color: #ff9699;
+  }
+}
+
 .confirmed {
+  background: #2385511a;
   color: #1c6e42;
 
   :global(.bp4-dark) & {

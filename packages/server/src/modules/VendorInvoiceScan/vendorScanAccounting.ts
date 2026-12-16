@@ -87,3 +87,22 @@ export function reconcileInvoice(review: Review) {
   }
   return { issues, entries, total: Number(total) / 100 };
 }
+
+export function verifiedMatchIndexes(review: Review, suggestions: Review['lines']): number[] {
+  if (!review.vendorId) return [];
+  return review.lines.flatMap((line, index) => {
+    const match = suggestions[index];
+    if (line.removed || line.confirmed || !line.fileId || !line.page ||
+      !line.code || !line.itemId || !line.pack || !line.billingUnit ||
+      !line.description || /\b(?:sub for|substitut\w*|replacement for)\b/i.test(line.description) ||
+      line.attention || match?.attention || match?.itemId !== line.itemId ||
+      !scaled(line.unitPrice, 5) || !scaled(line.amount, 2) ||
+      !scaled(line.casesPerUnit, 8) ||
+      scaled(line.casesPerUnit, 8) !== scaled(match.casesPerUnit, 8)) return [];
+
+    // The bill calculator emits an entry only when the quantity, amount and
+    // converted case cost reconcile. Exclude the separate delivery entry.
+    const { entries } = reconcileInvoice({ ...review, lines: [line], shipping: '0' });
+    return entries.length === 1 ? [index] : [];
+  });
+}

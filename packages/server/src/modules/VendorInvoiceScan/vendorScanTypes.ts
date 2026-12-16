@@ -57,6 +57,7 @@ export interface Scan {
   error: string | null;
   files: { id: number; name: string; pageCount: number }[];
   review: Review;
+  verifiedLineIndexes?: number[];
   progress?: VendorScanProgress;
 }
 

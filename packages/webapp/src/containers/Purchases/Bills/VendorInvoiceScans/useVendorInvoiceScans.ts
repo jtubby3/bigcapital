@@ -85,6 +85,7 @@ export interface Scan extends ScanSummary {
   error?: string;
   files: ScanFile[];
   review?: Review;
+  verified_line_indexes?: number[];
   progress?:
     | {
         stage: 'reading';
