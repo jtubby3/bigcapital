@@ -1,6 +1,6 @@
 import { Button, HTMLTable, InputGroup } from '@blueprintjs/core';
 import { useId, useState } from 'react';
-import { useLocalStorage } from 'react-use';
+import { useLocalStorage } from '@/hooks/utils/useLocalStorage';
 import '@/style/pages/Items/PriceHistory.scss';
 import {
   useItemPriceHistory,
