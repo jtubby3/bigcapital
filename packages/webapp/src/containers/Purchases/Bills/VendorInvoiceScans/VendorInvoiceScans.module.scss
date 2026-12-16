@@ -185,6 +185,47 @@
   }
 }
 
+.draftBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--color-app-shell-divider, #8a9ba866);
+  border-radius: 6px;
+  background: var(--color-dashboard-card-background, transparent);
+}
+
+.draftButtons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+
+  button {
+    min-height: 36px;
+  }
+}
+
+@container (max-width: 585px) {
+  .draftButtons {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+
+    button {
+      min-height: 44px;
+      white-space: normal;
+    }
+
+    button:last-child {
+      grid-column: 1 / -1;
+    }
+  }
+}
+
 .reviewLayout {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);

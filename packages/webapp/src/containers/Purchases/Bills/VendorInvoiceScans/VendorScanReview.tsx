@@ -4,6 +4,10 @@ import {
   Button,
   ButtonGroup,
   Callout,
+  Dialog,
+  DialogBody,
+  DialogFooter,
+  Tag,
   FormGroup,
   InputGroup,
   TextArea,
@@ -177,6 +181,9 @@ export function VendorScanReview({
   const [saved, setSaved] = useState(scan);
   const [review, setReview] = useState(scan.review);
   const [preview, setPreview] = useState<PurchasePreview>();
+  const [cancelVersion, setCancelVersion] = useState<number>();
+  const [saving, setSaving] = useState(false);
+  const previewHeading = useRef<HTMLHeadingElement>(null);
   const [picker, setPicker] = useState<Picker>();
   const [selection, setSelection] = useState<PageSelection>();
   const [lineIndex, setLineIndex] = useState(0);
@@ -224,6 +231,13 @@ export function VendorScanReview({
     staleTime: 60_000,
     retry: false,
   });
+  useEffect(() => {
+    if (preview) {
+      previewHeading.current?.focus({ preventScroll: true });
+      previewHeading.current?.scrollIntoView({ block: 'center' });
+    }
+  }, [preview]);
+
   const savedLine = saved.review.lines[lineIndex];
   const unsavedMatch =
     !line?.removed &&
@@ -359,14 +373,32 @@ export function VendorScanReview({
   }
 
   async function save() {
-    const { data } = await http.put<Scan & { review: Review }>(`/${scan.id}`, {
-      version: saved.version,
-      review,
+    setSaving(true);
+    try {
+      const { data } = await http.put<Scan & { review: Review }>(
+        `/${scan.id}`,
+        {
+          version: saved.version,
+          review,
+        },
+      );
+      setSaved(data);
+      setReview(data.review);
+      onChange(data);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function cancelScan() {
+    if (busy || stale || cancelVersion !== scan.version) return;
+    setCancelVersion(undefined);
+    await run(async () => {
+      const { data } = await http.post<Scan>(`/${scan.id}/cancel`, {
+        version: cancelVersion,
+      });
+      onChange(data);
     });
-    setSaved(data);
-    setReview(data.review);
-    onChange(data);
-    return data;
   }
 
   async function checkPurchase() {
@@ -407,6 +439,95 @@ export function VendorScanReview({
         when={dirty}
         message="You have unsaved invoice edits. Leave this review?"
       />
+      <section className={styles.draftBar} aria-label="Draft actions">
+        <span role="status" aria-live="polite">
+          {saving ? (
+            <Tag icon="time">Saving draft…</Tag>
+          ) : dirty ? (
+            <Tag intent="warning" minimal icon="edit">
+              Unsaved changes
+            </Tag>
+          ) : (
+            <Tag intent="success" minimal icon="tick-circle">
+              Draft saved
+            </Tag>
+          )}
+        </span>
+        <div className={styles.draftButtons}>
+          <Button
+            minimal
+            intent="danger"
+            disabled={busy || stale}
+            onClick={() => setCancelVersion(saved.version)}
+          >
+            Cancel Scan
+          </Button>
+          <Button
+            icon="floppy-disk"
+            disabled={busy || stale || !dirty}
+            onClick={() => run(save)}
+          >
+            Save Draft
+          </Button>
+          <Button
+            intent="primary"
+            icon="eye-open"
+            disabled={busy || stale}
+            onClick={checkPurchase}
+          >
+            Preview Purchase
+          </Button>
+        </div>
+      </section>
+      <Dialog
+        isOpen={cancelVersion !== undefined}
+        onClose={() => setCancelVersion(undefined)}
+        title="Cancel this scan?"
+        style={{
+          width: 440,
+          maxWidth: 'calc(100vw - 32px)',
+          overflowWrap: 'anywhere',
+        }}
+      >
+        <DialogBody>
+          {cancelVersion !== scan.version ? (
+            <p>
+              This scan changed. Close this dialog and review the latest
+              version.
+            </p>
+          ) : (
+            <>
+              <p>
+                <strong>{scan.name || `Scan #${scan.id}`}</strong> will be
+                marked as cancelled in Recent scans. No bill will be created.
+                Inventory and previously saved vendor matches will stay
+                unchanged.
+              </p>
+              {dirty && (
+                <p>
+                  <strong>Unsaved changes will be lost.</strong>
+                </p>
+              )}
+            </>
+          )}
+        </DialogBody>
+        <DialogFooter
+          actions={
+            <>
+              <Button onClick={() => setCancelVersion(undefined)}>
+                Keep reviewing
+              </Button>
+              <Button
+                intent="danger"
+                disabled={busy || stale || cancelVersion !== scan.version}
+                onClick={cancelScan}
+              >
+                Cancel Scan
+              </Button>
+            </>
+          }
+        />
+      </Dialog>
       {stale && dirty && (
         <Callout intent="warning" role="alert">
           This review changed in Big Capital or Telegram. Reload the saved
@@ -442,30 +563,16 @@ export function VendorScanReview({
           <section className={styles.panel} aria-label="Invoice items">
             <div className={styles.row}>
               <h3>Invoice items</h3>
-              <div className={styles.row}>
-                <Button
-                  icon="add"
-                  onClick={() => {
-                    setLineIndex(review.lines.length);
-                    update({ lines: [...review.lines, makeLine()] });
-                  }}
-                >
-                  Add line
-                </Button>
-                <Button
-                  disabled={!dirty}
-                  intent="primary"
-                  onClick={() =>
-                    run(async () => {
-                      await save();
-                    })
-                  }
-                >
-                  Save review
-                </Button>
-              </div>
+              <Button
+                icon="add"
+                onClick={() => {
+                  setLineIndex(review.lines.length);
+                  update({ lines: [...review.lines, makeLine()] });
+                }}
+              >
+                Add line
+              </Button>
             </div>
-            {dirty && <p className={styles.draftHint}>Unsaved changes</p>}
             {removedCount > 0 && (
               <p className={styles.draftHint}>
                 {removedCount} {removedCount === 1 ? 'line is' : 'lines are'}{' '}
@@ -678,7 +785,9 @@ export function VendorScanReview({
                     >
                       Remember this vendor code
                     </Check>
-                    {unsavedMatch && <p>Save review to keep this match.</p>}
+                    {unsavedMatch && (
+                      <p>Select Save Draft to keep this match.</p>
+                    )}
                     <h5 className={styles.groupHeading}>Quantity and cost</h5>
                     <div className={styles.fields}>
                       <Input
@@ -925,15 +1034,12 @@ export function VendorScanReview({
               stock adjustment, or if you’re unsure. Preview the purchase to
               review the quantities and costs before recording the bill.
             </p>
-            <div className={styles.actions}>
-              <Button intent="primary" onClick={checkPurchase}>
-                Preview purchase
-              </Button>
-            </div>
           </section>
           {preview && (
             <section className={styles.panel} aria-label="Purchase preview">
-              <h3>Purchase preview</h3>
+              <h3 ref={previewHeading} tabIndex={-1}>
+                Purchase preview
+              </h3>
               {preview.issues?.length > 0 && (
                 <Callout intent="warning" title="Resolve these before posting">
                   <ul>
