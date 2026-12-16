@@ -85,6 +85,7 @@ function matchOutcome(
 
 @Injectable()
 export class PackingSlipsService {
+  private rowMatchCache?: { key: string; proposals: SlipProposal[] };
   constructor(
     @Inject(TENANCY_DB_CONNECTION) private readonly db: () => Knex,
     @Inject(SaleInvoice.name)
@@ -263,11 +264,11 @@ export class PackingSlipsService {
       ),
     );
     const invoiceMap = new Map(targets.filter(Boolean).map((i) => [i.id, i]));
+    const shouldReassess = (slip: any) =>
+      slip.status === 'review' &&
+      (recheck || !unpack(slip).evidence?.paddleSuggestion);
     const hasReview =
-      !batch.scanOnly &&
-      !preparation &&
-      recheck &&
-      slips.some((slip) => slip.status === 'review');
+      !batch.scanOnly && !preparation && slips.some(shouldReassess);
     const auto =
       hasReview ||
       slips.some(
@@ -276,15 +277,13 @@ export class PackingSlipsService {
         ? await this.loadInvoices()
         : undefined;
     const reviewMatches = new Map<number, ReturnType<typeof analyzePages>>();
-    if (hasReview && auto?.length) {
+    if (hasReview && auto) {
       const budget = {
         remaining: PADDLE_REVIEW_PAGES,
         until: Date.now() + 27000,
       };
       const pendingFiles = new Set(
-        slips
-          .filter((slip) => slip.status === 'review')
-          .map((slip) => slip.fileId),
+        slips.filter(shouldReassess).map((slip) => slip.fileId),
       );
       for (const file of files) {
         if (
@@ -296,20 +295,22 @@ export class PackingSlipsService {
           const primary = analyzePages(pages, auto);
           const pendingPages = new Set<number>();
           for (const row of slips) {
-            if (row.fileId !== file.id || row.status !== 'review') continue;
+            if (row.fileId !== file.id || !shouldReassess(row)) continue;
             const group = unpack(row).pages;
             if (group.length === 1) pendingPages.add(group[0]);
           }
           reviewMatches.set(
             file.id,
-            await this.paddleReview(
-              file,
-              pages,
-              auto,
-              primary,
-              pendingPages,
-              budget,
-            ),
+            recheck
+              ? await this.paddleReview(
+                  file,
+                  pages,
+                  auto,
+                  primary,
+                  pendingPages,
+                  budget,
+                )
+              : primary,
           );
         }
       }
@@ -346,7 +347,7 @@ export class PackingSlipsService {
             slip.status === 'attached' &&
             !(await this.isCurrent(slip, invoice, undefined, auto));
           const proposals =
-            slip.status === 'review' && reviewMatches.get(slip.fileId);
+            shouldReassess(slip) && reviewMatches.get(slip.fileId);
           const group =
             proposals &&
             proposals.find(
@@ -364,7 +365,17 @@ export class PackingSlipsService {
                     'The full scan suggests a different page grouping. Review the original pages before confirming.',
                   ],
                 }
-              : slip.evidence;
+              : hasReview && shouldReassess(slip)
+                ? {
+                    ...slip.evidence,
+                    verified: false,
+                    invoiceId: undefined,
+                    route: 'review',
+                    reasons: [
+                      'Current invoices or saved scan data are unavailable. Review before attaching.',
+                    ],
+                  }
+                : slip.evidence;
           if (evidence && evidence.invoiceNumberConfidence == null) {
             if (!savedPages.has(slip.fileId))
               savedPages.set(slip.fileId, unpack(file)?.pageData || []);
@@ -992,6 +1003,31 @@ export class PackingSlipsService {
     }
     return true;
   }
+  private async currentRowMatch(slip: any, file: any, trx?: Knex.Transaction) {
+    const invoices = await this.loadInvoices(trx);
+    if (!invoices)
+      throw new ConflictException(
+        'Automatic verification is unavailable. Review this slip manually.',
+      );
+    const key = hash(
+      JSON.stringify([
+        this.cls?.get('organizationId'),
+        file.id,
+        file.key,
+        file.pageData || [],
+        invoices,
+      ]),
+    );
+    // Reuse assessment only when the full scan and current invoice set agree.
+    if (this.rowMatchCache?.key !== key)
+      this.rowMatchCache = {
+        key,
+        proposals: analyzePages(file.pageData || [], invoices),
+      };
+    return this.rowMatchCache.proposals.find(
+      (proposal) => proposal.pages.join(',') === slip.pages.join(','),
+    )?.result;
+  }
   async attachMatch(id: number, invoiceId: number, version: number) {
     return this.confirm(id, invoiceId, version, undefined, true);
   }
@@ -1014,12 +1050,21 @@ export class PackingSlipsService {
         file.status !== 'ready' ||
         current.superseded ||
         current.status !== 'review' ||
-        current.documentId ||
-        matchOutcome(current.evidence) !== 'automatic' ||
-        current.evidence.invoiceId !== invoiceId
+        current.documentId
       ) {
         throw new ConflictException('The match changed. Review this slip.');
       }
+      const prepared =
+        current.invoiceFingerprint &&
+        (await this.confirmationBatch({ confirmationBatchId: file.batchId }));
+      const evidence = prepared
+        ? current.evidence
+        : await this.currentRowMatch(current, file);
+      if (
+        matchOutcome(evidence) !== 'automatic' ||
+        evidence?.invoiceId !== invoiceId
+      )
+        throw new ConflictException('The match changed. Review this slip.');
     }
     const buffer = await this.native.extract(
       await this.read(file.key),
@@ -1069,24 +1114,20 @@ export class PackingSlipsService {
           throw new ConflictException(
             'Invoice details changed. Review this slip before confirming.',
           );
-        const invoices = fromMatchedRow && !preparedMatch
-          ? await this.loadInvoices(trx)
-          : [invoice];
-        if (!invoices)
-          throw new ConflictException(
-            'Automatic verification is unavailable. Review this slip manually.',
-          );
         const evidence = preparedMatch
           ? slip.evidence
-          : matchSlip(
-              (lockedFile.pageData as ScanPage[]).filter((p) =>
-                slip.pages.includes(p.page),
-              ),
-              invoices,
-            );
+          : fromMatchedRow
+            ? await this.currentRowMatch(slip, lockedFile, trx)
+            : matchSlip(
+                (lockedFile.pageData as ScanPage[]).filter((p) =>
+                  slip.pages.includes(p.page),
+                ),
+                [invoice],
+              );
         if (
           fromMatchedRow &&
-          (!evidence.verified || evidence.invoiceId !== invoiceId)
+          (matchOutcome(evidence) !== 'automatic' ||
+            evidence?.invoiceId !== invoiceId)
         )
           throw new ConflictException(
             'Invoice verification changed. Review this slip.',

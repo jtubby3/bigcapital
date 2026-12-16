@@ -5,6 +5,7 @@ import { CustomerMeta } from './Customer.meta';
 import { InjectModelDefaultViews } from '@/modules/Views/decorators/InjectModelDefaultViews.decorator';
 import { CustomerDefaultViews } from '../constants';
 import { BaseQueryBuilder } from '@/models/Model';
+import { SaleInvoice } from '@/modules/SaleInvoices/models/SaleInvoice';
 
 export class CustomerQueryBuilder<
   M extends Model,
@@ -166,13 +167,14 @@ export class Customer extends TenantBaseModel {
        * Filters the customers that have overdue invoices.
        */
       overdue(query) {
-        query.select(
-          '*',
-          Customer.relatedQuery('overDueInvoices', query.knex())
-            .count()
-            .as('countOverdue'),
+        query.whereExists(
+          SaleInvoice.query(query.knex())
+            .select(1)
+            .whereColumn('sales_invoices.customer_id', 'contacts.id')
+            .modify('published')
+            .modify('dueInvoices')
+            .modify('overdue'),
         );
-        query.having('countOverdue', '>', 0);
       },
 
       /**

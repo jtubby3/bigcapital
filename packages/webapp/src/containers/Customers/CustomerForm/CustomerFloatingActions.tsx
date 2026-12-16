@@ -16,13 +16,12 @@ import { Group, Icon, FormattedMessage as T } from '@/components';
 
 export function CustomerFloatingActions() {
   // Customer form context.
-  const { isNewMode, setSubmitPayload } = useCustomerFormContext() as {
-    isNewMode: boolean;
-    setSubmitPayload: (payload: { noRedirect: boolean }) => void;
-  };
+  const { isNewMode, setSubmitPayload, isAttachmentsUploading } =
+    useCustomerFormContext();
 
   // Formik context.
   const { submitForm, isSubmitting } = useFormikContext();
+  const disabled = isSubmitting || isAttachmentsUploading;
 
   // Handle submit button click.
   const handleSubmitBtnClick = (_event: React.MouseEvent<HTMLElement>) => {
@@ -40,32 +39,34 @@ export function CustomerFloatingActions() {
       <ButtonGroup>
         {/* ----------- Save and New ----------- */}
         <Button
-          disabled={isSubmitting}
+          disabled={disabled}
           loading={isSubmitting}
           intent={Intent.PRIMARY}
           type="submit"
           onClick={handleSubmitBtnClick}
           text={!isNewMode ? <T id={'edit'} /> : <T id={'save'} />}
         />
-        <Popover
-          content={
-            <Menu>
-              <MenuItem
-                text={<T id={'save_and_new'} />}
-                onClick={handleSubmitAndNewClick}
-              />
-            </Menu>
-          }
-          interactionKind={PopoverInteractionKind.CLICK}
-          position={Position.BOTTOM_RIGHT}
-          minimal
-        >
-          <Button
-            disabled={isSubmitting}
-            intent={Intent.PRIMARY}
-            rightIcon={<Icon icon="arrow-drop-up-16" iconSize={20} />}
-          />
-        </Popover>
+        {isNewMode && (
+          <Popover
+            content={
+              <Menu>
+                <MenuItem
+                  text={<T id={'save_and_new'} />}
+                  onClick={handleSubmitAndNewClick}
+                />
+              </Menu>
+            }
+            interactionKind={PopoverInteractionKind.CLICK}
+            position={Position.BOTTOM_RIGHT}
+            minimal
+          >
+            <Button
+              disabled={disabled}
+              intent={Intent.PRIMARY}
+              rightIcon={<Icon icon="arrow-drop-up-16" iconSize={20} />}
+            />
+          </Popover>
+        )}
       </ButtonGroup>
     </FloatingActionsGroup>
   );

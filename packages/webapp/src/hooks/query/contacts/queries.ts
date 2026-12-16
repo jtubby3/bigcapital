@@ -12,16 +12,23 @@ import {
   UseMutationOptions,
   UseQueryOptions,
 } from '@tanstack/react-query';
-import { castArray } from 'lodash';
 import { useAuthOrganizationId } from '../../state';
 import { useApiFetcher } from '../../useRequest';
+import { customersKeys } from '../customers/query-keys';
+import { vendorsKeys } from '../vendors/query-keys';
 import { contactsKeys } from './query-keys';
 
 // Common invalidate queries.
 const commonInvalidateQueries = (
   queryClient: ReturnType<typeof useQueryClient>,
+  id: number,
 ) => {
   queryClient.invalidateQueries({ queryKey: contactsKeys.all() });
+  queryClient.invalidateQueries({ queryKey: customersKeys.all() });
+  queryClient.invalidateQueries({ queryKey: customersKeys.detail(id) });
+  queryClient.invalidateQueries({ queryKey: vendorsKeys.all() });
+  queryClient.invalidateQueries({ queryKey: vendorsKeys.detail(id) });
+  queryClient.invalidateQueries({ queryKey: ['customers-workspace'] });
 };
 
 export function useContact(
@@ -66,7 +73,7 @@ export function useActivateContact(
     mutationFn: (id: number) => activateContact(fetcher, id),
     onSuccess: (_data, id) => {
       queryClient.invalidateQueries({ queryKey: contactsKeys.detail(id) });
-      commonInvalidateQueries(queryClient);
+      commonInvalidateQueries(queryClient, id);
     },
   });
 }
@@ -82,7 +89,7 @@ export function useInactivateContact(
     mutationFn: (id: number) => inactivateContact(fetcher, id),
     onSuccess: (_data, id) => {
       queryClient.invalidateQueries({ queryKey: contactsKeys.detail(id) });
-      commonInvalidateQueries(queryClient);
+      commonInvalidateQueries(queryClient, id);
     },
   });
 }

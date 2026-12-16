@@ -86,6 +86,25 @@ function verifiedInvoiceMatch(slip: PackingSlip) {
     );
 }
 
+function verifiedBatchMatches(batch: ScanBatch) {
+  if (batch.scanOnly || batch.cancelled) return [];
+  const readyFiles = new Set(
+    batch.files
+      .filter((file) => file.status === 'ready')
+      .map((file) => file.id),
+  );
+  return batch.slips.flatMap((slip) => {
+    const match =
+      slip.status === 'review' &&
+      !slip.invoiceId &&
+      !slip.existingAttachment &&
+      readyFiles.has(slip.fileId) &&
+      !slip.evidence?.paddleSuggestion &&
+      verifiedInvoiceMatch(slip);
+    return match ? [{ slip, match }] : [];
+  });
+}
+
 function invoiceMatchLabel(slip: PackingSlip) {
   if (slip.invoiceNo) return `${slip.invoiceNo} · ${slip.customerName || ''}`;
   const match = verifiedInvoiceMatch(slip);
@@ -110,6 +129,17 @@ export function PackingSlipsPage() {
   const [busy, setBusy] = useState(false);
   const [uploadProgress, setUploadProgress] = useState('');
   const [error, setError] = useState('');
+  const [bulkProgress, setBulkProgress] = useState<{
+    batchId: number;
+    total: number;
+    completed: number;
+  }>();
+  const [bulkMessage, setBulkMessage] = useState<{
+    batchId: number;
+    total: number;
+    attached: number;
+    duplicates: number;
+  }>();
   const [uploadFailures, setUploadFailures] = useState<string[]>([]);
   const [review, setReview] = useState<{
     id: number;
@@ -140,6 +170,7 @@ export function PackingSlipsPage() {
     refetchIntervalInBackground: false,
   });
   const current = batch.data;
+  const bulkMatches = current ? verifiedBatchMatches(current) : [];
   const confirmationBatchId = current?.confirmationBatchId;
   const reviewId = review?.id ?? requestedSlip;
   const selectedReview = current?.slips.find((slip) => slip.id === reviewId);
@@ -176,6 +207,53 @@ export function PackingSlipsPage() {
       await refresh();
     } finally {
       setBusy(false);
+    }
+  }
+  async function attachAllMatched() {
+    if (!current || !canEdit || busy) return;
+    const selected = verifiedBatchMatches(current);
+    if (!selected.length) return;
+    setBulkMessage(undefined);
+    setBulkProgress({
+      batchId: current.id,
+      total: selected.length,
+      completed: 0,
+    });
+    try {
+      await run(async () => {
+        let attached = 0,
+          duplicates = 0;
+        for (const { slip, match } of selected) {
+          try {
+            const result = await api.post<{ status: 'attached' | 'duplicate' }>(
+              `/slips/${slip.id}/attach-match`,
+              {
+                invoiceId: match.invoiceId,
+                version: slip.version,
+              },
+            );
+            if (result.status === 'duplicate') duplicates++;
+            else attached++;
+            setBulkProgress({
+              batchId: current.id,
+              total: selected.length,
+              completed: attached + duplicates,
+            });
+          } catch (error) {
+            throw new Error(
+              `Attached ${attached} of ${selected.length} packing slips${duplicates ? `; ${duplicates} already attached` : ''}. Stopped: ${packingSlipError(error)} Remaining slips were not attached.`,
+            );
+          }
+        }
+        setBulkMessage({
+          batchId: current.id,
+          total: selected.length,
+          attached,
+          duplicates,
+        });
+      });
+    } finally {
+      setBulkProgress(undefined);
     }
   }
   async function upload(files: File[]) {
@@ -412,6 +490,21 @@ export function PackingSlipsPage() {
               <div className={styles.row}>
                 <h2>Files and matches</h2>
                 <div className={styles.buttons}>
+                  {canEdit && !current.scanOnly && !current.cancelled && (
+                    <Button
+                      intent={Intent.PRIMARY}
+                      disabled={
+                        busy ||
+                        batch.isFetching ||
+                        pending(current) ||
+                        !bulkMatches.length
+                      }
+                      loading={bulkProgress?.batchId === current.id}
+                      onClick={attachAllMatched}
+                    >
+                      Attach all matched ({bulkMatches.length})
+                    </Button>
+                  )}
                   <Button
                     disabled={busy || batch.isFetching}
                     onClick={() => {
@@ -445,6 +538,20 @@ export function PackingSlipsPage() {
                   )}
                 </div>
               </div>
+              {bulkProgress?.batchId === current.id && (
+                <p role="status">
+                  Attaching verified packing slips: {bulkProgress.completed} of{' '}
+                  {bulkProgress.total} processed.
+                </p>
+              )}
+              {bulkMessage?.batchId === current.id && (
+                <Callout intent={Intent.SUCCESS} role="status">
+                  Attached {bulkMessage.attached} packing slips to their matched
+                  invoices.
+                  {bulkMessage.duplicates > 0 &&
+                    ` ${bulkMessage.duplicates} were already attached.`}
+                </Callout>
+              )}
               {!!current.cancelled && (
                 <Callout intent={Intent.WARNING}>
                   Batch cancelled. Existing results remain available for review.

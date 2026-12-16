@@ -1,5 +1,6 @@
 import * as FF from 'fp-ts/function';
 import React from 'react';
+import { isEqual } from 'lodash';
 import { useHistory } from 'react-router-dom';
 import { ActionsMenu, useCustomersTableColumns } from './components';
 import { CustomersEmptyStatus } from './CustomersEmptyStatus';
@@ -36,6 +37,8 @@ interface CustomersTableInnerProps
 
 type CustomerRow = Pick<Customer, 'id'>;
 type SortBy = Array<{ id: string; desc: boolean }>;
+const emptyCustomers: Customer[] = [];
+const getCustomerRowId = (customer: CustomerRow) => String(customer.id);
 
 /**
  * Customers table.
@@ -92,21 +95,24 @@ function CustomersTableInner({
       pageIndex: number;
       sortBy: SortBy;
     }) => {
+      setCustomersSelectedRows([]);
       setCustomersTableState({
         pageIndex,
         pageSize,
         sortBy,
       });
     },
-    [setCustomersTableState],
+    [setCustomersSelectedRows, setCustomersTableState],
   );
 
   const handleSelectedRowsChange = React.useCallback(
     (selectedFlatRows: Array<{ original: CustomerRow }>) => {
       const selectedIds = selectedFlatRows?.map((row) => row.original.id) || [];
-      setCustomersSelectedRows(selectedIds);
+      if (!isEqual(selectedIds, customersSelectedRows)) {
+        setCustomersSelectedRows(selectedIds);
+      }
     },
-    [setCustomersSelectedRows],
+    [customersSelectedRows, setCustomersSelectedRows],
   );
 
   // Handles the customer delete action.
@@ -170,7 +176,8 @@ function CustomersTableInner({
         ])}
         noInitialFetch={true}
         columns={columns}
-        data={customers ?? []}
+        getRowId={getCustomerRowId}
+        data={customers ?? emptyCustomers}
         loading={isCustomersLoading}
         headerLoading={isCustomersLoading}
         progressBarLoading={isCustomersFetching}
@@ -189,7 +196,7 @@ function CustomersTableInner({
         rowsCount={pagination?.total ?? 0}
         onSelectedRowsChange={handleSelectedRowsChange}
         selectedRowsIds={customersSelectedRows}
-        autoResetSelectedRows={false}
+        autoResetSelectedRows={true}
         autoResetSortBy={false}
         autoResetPage={false}
         TableLoadingRenderer={TableSkeletonRows}
