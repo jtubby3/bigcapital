@@ -150,6 +150,11 @@ def parse_text(text):
                 if not value:
                     continue
                 x, y, right, bottom = [float(word.attrib[k]) for k in ('xMin', 'yMin', 'xMax', 'yMax')]
+                if not all(math.isfinite(v) for v in (x, y, right, bottom)) or right <= x or bottom <= y:
+                    fail('Local scanner returned invalid text data.')
+                # Hidden barcode fonts can report off-page boxes; keep the visible invoice text.
+                if x < 0 or y < 0 or right > width + .01 or bottom > height + .01:
+                    continue
                 words.append(box(value, x, y, right - x, bottom - y, 1, width, height))
                 if len(words) > 20000:
                     fail('Local recognition output exceeds the limit.')
