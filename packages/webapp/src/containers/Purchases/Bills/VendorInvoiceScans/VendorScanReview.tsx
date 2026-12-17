@@ -18,6 +18,7 @@ import { VendorScanOptionPicker, Picker } from './VendorScanOptionPicker';
 import { VendorScanSource, PageSelection } from './VendorScanSource';
 import {
   ItemSuggestion,
+  LineConfidence,
   Option,
   PurchasePreview,
   Review,
@@ -162,6 +163,42 @@ function caseValues(line: ScanLine) {
   };
 }
 
+const confidenceChecks = [
+  ['product', 'Vendor code matches the inventory item'],
+  ['packaging', 'Billing unit and pack match the saved product'],
+  ['conversion', 'Case conversion is verified'],
+  ['amounts', 'Quantity × price matches the line total'],
+  ['scan', 'Original scan has no warnings or substitutions'],
+] as const;
+
+function ConfidenceDetails({ score }: { score: LineConfidence }) {
+  return (
+    <details className={styles.confidenceDetails}>
+      <summary>
+        {score.percent}% confidence ·{' '}
+        {confidenceChecks.filter(([key]) => score[key]).length} of{' '}
+        {confidenceChecks.length} checks passed
+      </summary>
+      <ul>
+        {confidenceChecks.map(([key, label]) => (
+          <li key={key}>
+            <span
+              className={score[key] ? styles.confirmed : styles.needsReview}
+            >
+              {score[key] ? 'Passed' : 'Check'}
+            </span>
+            {label}
+          </li>
+        ))}
+      </ul>
+      <p>
+        Each check counts equally. The percentage shows how many passed. You
+        still decide which matches to confirm.
+      </p>
+    </details>
+  );
+}
+
 export function VendorScanReview({
   scan,
   onChange,
@@ -205,6 +242,26 @@ export function VendorScanReview({
   const lineList = useRef<HTMLUListElement>(null);
   // Verification belongs to the saved version. Editing any row replaces
   // its object, so it cannot inherit eligibility from an earlier selection.
+  const scores = review.lines.map((entry, index) => {
+    const original = saved.review.lines[index];
+    if (entry.removed || !entry.item_id) return null;
+    if (
+      stale ||
+      !original ||
+      review.vendor_id !== saved.review.vendor_id ||
+      entry.item_id !== original.item_id ||
+      entry.code !== original.code ||
+      entry.description !== original.description ||
+      entry.billing_unit !== original.billing_unit ||
+      entry.pack !== original.pack ||
+      entry.cases_per_unit !== original.cases_per_unit ||
+      entry.shipped !== original.shipped ||
+      entry.unit_price !== original.unit_price ||
+      entry.amount !== original.amount
+    )
+      return undefined;
+    return scan.line_confidence?.[index] ?? null;
+  });
   const verified = new Set(!stale ? scan.verified_line_indexes : []);
   const statuses = review.lines.map((entry, index) => {
     if (entry.removed) return 'Removed';
@@ -470,6 +527,7 @@ export function VendorScanReview({
   }
 
   const values = line && caseValues(line);
+  const selectedScore = scores[lineIndex];
   const activeLines = review.lines.filter((entry) => !entry.removed);
   const removedCount = review.lines.length - activeLines.length;
   const confirmed = review.lines.filter(
@@ -693,18 +751,29 @@ export function VendorScanReview({
                                 ` · ${money(entry.amount, review.currency)}`}
                             </small>
                           </span>
-                          <span
-                            className={
-                              status === 'Matched' || status === 'Confirmed'
-                                ? styles.confirmed
-                                : status === 'Needs review'
-                                  ? styles.needsReview
-                                  : status === 'Unmatched'
-                                    ? styles.unmatched
-                                    : styles.lineStatus
-                            }
-                          >
-                            {status}
+                          <span className={styles.rowAssessment}>
+                            <span
+                              className={
+                                status === 'Matched' || status === 'Confirmed'
+                                  ? styles.confirmed
+                                  : status === 'Needs review'
+                                    ? styles.needsReview
+                                    : status === 'Unmatched'
+                                      ? styles.unmatched
+                                      : styles.lineStatus
+                              }
+                            >
+                              {status}
+                            </span>
+                            {!entry.removed && (
+                              <span className={styles.confidenceLabel}>
+                                {scores[index]
+                                  ? `${scores[index]?.percent}% confidence`
+                                  : scores[index] === undefined
+                                    ? 'Pending'
+                                    : 'No score'}
+                              </span>
+                            )}
                           </span>
                         </button>
                         <Button
@@ -772,6 +841,18 @@ export function VendorScanReview({
                     <p className={styles.selectedDescription}>
                       {line.description || 'New invoice line'}
                     </p>
+                    {!line.removed &&
+                      (selectedScore ? (
+                        <ConfidenceDetails score={selectedScore} />
+                      ) : (
+                        <p className={styles.draftHint}>
+                          {selectedScore === undefined
+                            ? stale
+                              ? 'Reload the latest draft to see confidence.'
+                              : 'Save Draft to update confidence.'
+                            : 'No score yet. Confidence requires a known vendor code linked to this inventory item.'}
+                        </p>
+                      ))}
                     {statuses[lineIndex] === 'Needs review' &&
                       !Number(line.cases_per_unit) && (
                         <Callout className={styles.spaced} intent="warning">

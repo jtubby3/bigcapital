@@ -81,11 +81,21 @@ export interface ScanFile {
   name: string;
   page_count?: number;
 }
+export interface LineConfidence {
+  percent: number;
+  product: boolean;
+  packaging: boolean;
+  conversion: boolean;
+  amounts: boolean;
+  scan: boolean;
+}
+
 export interface Scan extends ScanSummary {
   error?: string;
   files: ScanFile[];
   review?: Review;
   verified_line_indexes?: number[];
+  line_confidence?: (LineConfidence | null)[];
   progress?:
     | {
         stage: 'reading';

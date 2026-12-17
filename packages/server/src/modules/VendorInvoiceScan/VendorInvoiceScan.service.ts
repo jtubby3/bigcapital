@@ -27,7 +27,7 @@ import { SettingsStore } from '../Settings/SettingsStore';
 import { parseVendorInvoice, pjpMatches } from './vendorInvoiceParser';
 import { OptionKind, Review, Scan, ScanFileInput, VendorScanProgress } from './vendorScanTypes';
 import { emptyReview, normalizeReview } from './vendorScanReview';
-import { reconcileInvoice, verifiedMatchIndexes } from './vendorScanAccounting';
+import { lineConfidence, reconcileInvoice, verifiedMatchIndexes } from './vendorScanAccounting';
 import { descriptionWords, rankItemSuggestions } from './vendorScanSuggestions';
 
 export const VENDOR_SCAN_QUEUE = 'vendor-invoice-scan';
@@ -88,8 +88,9 @@ export class VendorInvoiceScanService {
     const progress = status === 'processing' ? await this.scanProgress(id, version) : undefined;
     const review = this.review(row);
     let verifiedLineIndexesForReview: number[] | undefined;
+    let confidence: Scan['lineConfidence'];
     if (status === 'review' && review.vendorId &&
-      review.lines.some(line => !line.removed && !line.confirmed && line.itemId && !line.attention)) {
+      review.lines.some(line => !line.removed && line.itemId)) {
       // Re-resolve against current vendor links on copies. Never write inferred
       // confirmations or case conversions back into a saved review.
       const lines = review.lines.map(line => ({
@@ -98,13 +99,17 @@ export class VendorInvoiceScanService {
       const sql = this.db();
       const items = await sql('items').where({ type: 'inventory', purchasable: true, active: true })
         .select('id', 'name', 'code');
-      await this.suggest({ ...review, lines }, sql, items);
+      const packs = await this.suggest({ ...review, lines }, sql, items);
+      confidence = review.lines.map((line, index) =>
+        lineConfidence(review, line, lines[index], packs.has(index)),
+      );
       verifiedLineIndexesForReview = verifiedMatchIndexes(review, lines);
     }
     return {
       id, name, status, version, billId, error,
       ...(progress && { progress }),
       verifiedLineIndexes: verifiedLineIndexesForReview,
+      lineConfidence: confidence,
       review,
       files: await this.db()(FILES).where({ scanId: id }).select('id', 'name', 'pageCount').orderBy('id'),
     };
@@ -316,11 +321,12 @@ export class VendorInvoiceScanService {
 
   private async suggest(review: Review, sql: Knex, catalog?: Pick<Item, 'id' | 'name' | 'code'>[]) {
     const vendor = await sql('contacts').where({ id: review.vendorId, contactService: 'vendor' }).first();
-    if (!vendor) return;
+    const matchingPacks = new Set<number>();
+    if (!vendor) return matchingPacks;
     const mappings = await sql(MATCHES).where({ vendorId: vendor.id })
       .whereIn('codeHash', review.lines.filter(line => line.code).map(line => hash(line.code)));
     const items = catalog ?? await this.scanItems(sql);
-    for (const line of review.lines) {
+    for (const [index, line] of review.lines.entries()) {
       if (line.removed || line.itemId || !line.code) continue;
       const match = mappings.find(mapping => mapping.code === line.code);
       const seed = this.isPjp(vendor.displayName) && Object.prototype.hasOwnProperty.call(pjpMatches, line.code) ? pjpMatches[line.code] : null;
@@ -335,6 +341,7 @@ export class VendorInvoiceScanService {
       if (match && (match.billingUnit !== line.billingUnit || match.pack !== line.pack)) {
         line.attention = 'The vendor billing unit or pack changed. Verify the case conversion.';
       } else if (match) {
+        matchingPacks.add(index);
         line.casesPerUnit ||= match.casesPerUnit;
       } else if (seed?.needsConversion) {
         line.attention = 'This item has a pending case conversion. Verify it before recording.';
@@ -342,10 +349,12 @@ export class VendorInvoiceScanService {
         normalized(seed.pack ?? '') !== normalized(line.pack))) {
         line.attention = 'The billed unit or pack differs from the saved vendor product. Verify the case conversion.';
       } else if (line.billingUnit === 'CS') {
+        matchingPacks.add(index);
         line.casesPerUnit ||= '1';
       }
       line.attention = [...new Set([extractionNote, line.attention].filter(Boolean))].join(' ') || undefined;
     }
+    return matchingPacks;
   }
 
   private checkVersion(row: { version: number }, expected: number) {

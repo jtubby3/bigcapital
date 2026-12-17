@@ -1,4 +1,4 @@
-import { reconcileInvoice, verifiedMatchIndexes } from './vendorScanAccounting';
+import { reconcileInvoice, verifiedMatchIndexes, lineConfidence } from './vendorScanAccounting';
 import { Review } from './vendorScanTypes';
 
 const review: Review = {
@@ -129,5 +129,41 @@ describe('verified product matches', () => {
   it('preserves the original indexes and rejects unrepresentable case quantities', () => {
     const lines = [{ ...line, casesPerUnit: '0.00001' }, line, { ...line, removed: true }];
     expect(verifiedMatchIndexes({ ...draft, lines }, lines)).toEqual([1]);
+  });
+});
+
+describe('vendor match confidence', () => {
+  const line = { ...review.lines[0], confirmed: false };
+  const score = (changes = {}, match = line, packaging = true) =>
+    lineConfidence(review, { ...line, ...changes }, match, packaging);
+
+  it('reports five independent checks without making a confirmation', () => {
+    expect(score()).toEqual({
+      percent: 100, product: true, packaging: true, conversion: true, amounts: true, scan: true,
+    });
+    expect(line.confirmed).toBe(false);
+    expect(score({ confirmed: true })).toEqual(score());
+    expect(score({ attention: 'Check low-confidence values.' })).toMatchObject({ percent: 80, scan: false });
+    expect(score({ description: 'Substitute for 123' })).toMatchObject({ percent: 80, scan: false });
+    expect(score({ amount: '20.00' })).toMatchObject({ percent: 80, amounts: false });
+    expect(score({ pack: 'new' }, line, false)).toMatchObject({ percent: 60, packaging: false, conversion: false });
+    expect(score({ casesPerUnit: '', attention: 'Check conversion.' })).toMatchObject({ percent: 60, conversion: false, scan: false });
+  });
+
+  it('does not score missing selections, removed lines or unlinked products', () => {
+    expect(score({ removed: true })).toBeNull();
+    expect(score({ itemId: null })).toBeNull();
+    expect(score({ itemId: 33 })).toBeNull();
+    expect(score({ code: '' })).toBeNull();
+    expect(lineConfidence({ ...review, vendorId: null }, line, line, true)).toBeNull();
+  });
+
+  it('checks decimal precision and the current invoice independently of old prices', () => {
+    expect(score({ unitPrice: '9.45', amount: '18.90' })?.percent).toBe(100);
+    expect(score({ shipped: '0' })?.amounts).toBe(false);
+    expect(score({ unitPrice: 'bad' })?.amounts).toBe(false);
+    const fractional = { ...line, casesPerUnit: '0.00001' };
+    expect(score(fractional, fractional)?.conversion).toBe(false);
+    expect(score({ attention: 'Check the scan.', confirmed: true })?.percent).toBe(80);
   });
 });

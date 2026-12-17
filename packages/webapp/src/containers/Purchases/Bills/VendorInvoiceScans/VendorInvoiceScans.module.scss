@@ -413,6 +413,45 @@
   }
 }
 
+.rowAssessment {
+  display: grid;
+  justify-items: end;
+  gap: 4px;
+}
+
+.confidenceLabel {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  opacity: 0.9;
+}
+
+.confidenceDetails {
+  margin-bottom: 12px;
+  font-size: 13px;
+
+  summary {
+    cursor: pointer;
+    font-weight: 600;
+  }
+
+  ul {
+    padding: 0;
+  }
+
+  li {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding-block: 3px;
+  }
+
+  p {
+    font-size: 12px;
+    margin: 6px 0 0;
+  }
+}
+
 .itemText {
   min-width: 0;
 }
@@ -649,6 +688,13 @@
 }
 
 @container (max-width: 385px) {
+  .rowAssessment {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+
   .page .lineList .selectLine {
     grid-template-columns: minmax(0, 1fr);
     justify-items: start;
