@@ -28,7 +28,7 @@ import {
   scanError,
   useVendorScanApi,
 } from './useVendorInvoiceScans';
-import { bulkMatches, canRemember } from './bulkMatches';
+import { bulkMatches, currentRememberedIndexes } from './bulkMatches';
 import { adjustShipping } from './invoiceTotals';
 import styles from './VendorInvoiceScans.module.scss';
 
@@ -516,7 +516,7 @@ export function VendorScanReview({
         `/${scan.id}`,
         {
           version: saved.version,
-          review: { ...review, total: billTotal },
+          review: { ...review, lines: bulk.linesForSave, total: billTotal },
         },
       );
       setEnteredTotal(undefined);
@@ -569,7 +569,11 @@ export function VendorScanReview({
   const selectedScore = scores[lineIndex];
   const activeLines = review.lines.filter((entry) => !entry.removed);
   const removedCount = review.lines.length - activeLines.length;
-  const bulk = bulkMatches(review, saved.review, saved.remembered_line_indexes);
+  const bulk = bulkMatches(
+    review,
+    saved.review,
+    currentRememberedIndexes(scan, saved),
+  );
   const { confirmed } = bulk;
   const allConfirmed = bulk.products > 0 && confirmed === bulk.products;
   return (
@@ -1042,17 +1046,23 @@ export function VendorScanReview({
                       Confirm product match
                     </Check>
                     <Check
-                      checked={bulk.stored.has(line) || !!line.remember}
-                      disabled={
+                      checked={
                         bulk.stored.has(line) ||
-                        !canRemember(line, review.vendor_id)
+                        (bulk.canRemember(line) && !!line.remember)
                       }
+                      disabled={!bulk.canRemember(line)}
                       onChange={(remember) => patchLine({ remember })}
                     >
                       {bulk.stored.has(line)
                         ? 'Vendor code saved'
                         : 'Remember this vendor code'}
                     </Check>
+                    {bulk.missingFactor(line) && !line.removed && (
+                      <p className={styles.draftHint}>
+                        Enter cases per unit to update this vendor code. A blank
+                        field keeps the saved conversion.
+                      </p>
+                    )}
                     {unsavedMatch && (
                       <p>Select Save Draft to keep this match.</p>
                     )}

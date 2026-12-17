@@ -1,7 +1,14 @@
 import { isEqual } from 'lodash';
-import type { Review, ScanLine } from './useVendorInvoiceScans';
+import type { Review, Scan, ScanLine } from './useVendorInvoiceScans';
 
-export function canRemember(line: ScanLine, vendor: Review['vendor_id']) {
+// Vendor links are shared across scans and may change without a draft version bump.
+// Never apply indexes from a different version to an unsaved edit.
+export function currentRememberedIndexes(scan: Scan, saved: Scan) {
+  return (scan.version === saved.version ? scan : saved)
+    .remembered_line_indexes;
+}
+
+function canRemember(line: ScanLine, vendor: Review['vendor_id']) {
   const cases = line.cases_per_unit.trim();
   return Boolean(
     vendor &&
@@ -44,10 +51,13 @@ export function bulkMatches(
     ),
   );
   const stored = new Set<ScanLine>();
+  const protectedCodes = new Set<string>();
   if (saved.vendor_id === review.vendor_id) {
     for (const index of rememberedIndexes) {
       const current = review.lines[index];
       const original = saved.lines[index];
+      if (original?.cases_per_unit.trim())
+        protectedCodes.add(original.code.trim());
       if (
         current &&
         original &&
@@ -64,6 +74,15 @@ export function bulkMatches(
       }
     }
   }
+  const missingFactor = (line: ScanLine) =>
+    !line.cases_per_unit.trim() && protectedCodes.has(line.code.trim());
+  for (const line of eligible) {
+    if (missingFactor(line)) eligible.delete(line);
+  }
+  // A later edit may have invalidated a previously checked row.
+  const linesForSave = review.lines.map((line) =>
+    line.remember && !eligible.has(line) ? { ...line, remember: false } : line,
+  );
   const pending = confirmed.filter(
     (line) => eligible.has(line) && line.remember,
   ).length;
@@ -96,6 +115,9 @@ export function bulkMatches(
     stored,
     pending,
     eligible: eligible.size,
+    canRemember: (line: ScanLine) => eligible.has(line),
+    missingFactor,
+    linesForSave,
     remembered: stored.size + pending,
     codeCount: products.filter((line) => line.code.trim()).length,
     conflicts: conflicts.size,
@@ -112,7 +134,7 @@ export function bulkMatches(
       });
     },
     remember(checked: boolean) {
-      return review.lines.map((line, index) =>
+      return linesForSave.map((line, index) =>
         eligible.has(line) && !!line.remember !== checked
           ? restore({ ...line, remember: checked }, index)
           : line,

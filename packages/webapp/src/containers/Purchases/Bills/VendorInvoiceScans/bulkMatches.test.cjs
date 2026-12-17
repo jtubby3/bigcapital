@@ -144,3 +144,38 @@ test('saved mappings remain checked without resubmission and edits invalidate th
     2,
   );
 });
+test('an edit creating a conflict disarms earlier remember flags, including individual selections', () => {
+  const pending = { ...line, confirmed: true, remember: true };
+  const other = { ...line, item_id: 9, confirmed: false };
+  const saved = review(pending, other);
+  const bulk = bulkMatches(saved, saved);
+  assert.equal(bulk.canRemember(pending), false);
+  assert.equal(bulk.linesForSave[0].remember, false);
+  assert.equal(bulk.remember(true)[0].remember, false);
+  const removed = review(pending, { ...other, removed: true });
+  assert.equal(bulkMatches(removed, removed).linesForSave[0].remember, true);
+});
+
+test('a blank cannot replace a stored case factor but new identity-only matches still work', () => {
+  const saved = review({ ...line, confirmed: true });
+  const cleared = { ...line, confirmed: true, cases_per_unit: '' };
+  const current = review(cleared);
+  assert.equal(bulkMatches(current, saved, [0]).canRemember(cleared), false);
+  assert.equal(
+    bulkMatches(current, saved, [0]).remember(true)[0].remember,
+    false,
+  );
+  assert.equal(bulkMatches(current, saved, []).canRemember(cleared), true);
+});
+
+test('a refresh can change saved status without changing the scan version', () => {
+  const saved = review({ ...line, confirmed: true });
+  const latest = { version: 3, review: saved, remembered_line_indexes: [] };
+  const previous = { ...latest, remembered_line_indexes: [0] };
+  assert.deepEqual(helpers.currentRememberedIndexes(latest, previous), []);
+  assert.deepEqual(helpers.currentRememberedIndexes(previous, latest), [0]);
+  assert.deepEqual(
+    helpers.currentRememberedIndexes({ ...latest, version: 4 }, previous),
+    [0],
+  );
+});

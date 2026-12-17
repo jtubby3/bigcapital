@@ -324,7 +324,7 @@ export class VendorInvoiceScanService {
   }
 
   private scanItems(sql: Knex) {
-    return sql('items').where({ type: 'inventory', purchasable: true })
+    return sql('items').where({ type: 'inventory', purchasable: true, active: true })
       .select('id', 'name', 'code', 'purchaseDescription');
   }
 
@@ -410,26 +410,41 @@ export class VendorInvoiceScanService {
           await this.suggest(review, trx);
         }
       }
-      const items = await trx('items').where({ type: 'inventory', purchasable: true })
+      const items = await trx('items').where({ type: 'inventory', purchasable: true, active: true })
         .whereIn('id', [...new Set(review.lines.filter(line => !line.removed).map(line => line.itemId).filter(Boolean))]).select('id', 'name');
       const toRemember = new Map<string, Review['lines'][number]>();
       for (const line of review.lines) {
         if (line.removed) continue;
         const item = items.find(item => item.id === line.itemId);
-        if (line.itemId && !item) throw new BadRequestException('Select an existing purchasable inventory item.');
+        if (line.itemId && !item) throw new BadRequestException('Select an active, purchasable inventory item.');
         if (item) line.itemName = item.name;
         if (!line.remember) continue;
         if (!review.vendorId || !line.code || !line.confirmed || !item || !line.billingUnit ||
           (line.casesPerUnit && (!/^\d{1,8}(?:\.\d{1,8})?$/.test(line.casesPerUnit) || !(Number(line.casesPerUnit) > 0)))) {
           throw new BadRequestException('To remember a match, confirm the vendor, product code, billing unit and item.');
         }
-        const earlier = toRemember.get(line.code);
-        if (earlier && (earlier.itemId !== line.itemId || earlier.pack !== line.pack ||
-          earlier.billingUnit !== line.billingUnit || earlier.casesPerUnit !== line.casesPerUnit)) {
-          throw new BadRequestException('Conflicting mappings for the same vendor code.');
-        }
         toRemember.set(line.code, line);
         line.remember = false;
+      }
+      // A conflicting sibling can be unchecked or previously saved. Validate
+      // the entire invoice before writing any vendor links.
+      for (const line of review.lines) {
+        if (line.removed || !line.itemId) continue;
+        const target = toRemember.get(line.code);
+        if (target && (target.itemId !== line.itemId || target.pack !== line.pack ||
+          target.billingUnit !== line.billingUnit || target.casesPerUnit !== line.casesPerUnit)) {
+          throw new BadRequestException(`Conflicting invoice lines for vendor code ${line.code}. Review the item, pack and conversion.`);
+        }
+      }
+      // New product-only links may have no conversion. Never clear a known one.
+      const missingFactors = [...toRemember.values()].filter(line => !line.casesPerUnit);
+      if (missingFactors.length) {
+        const existing = await trx(MATCHES).where({ vendorId: review.vendorId })
+          .whereIn('codeHash', missingFactors.map(line => hash(line.code))).forUpdate();
+        const protectedLink = existing.find(link => link.casesPerUnit);
+        if (protectedLink) {
+          throw new ConflictException(`Vendor code ${protectedLink.code} already has a case conversion. Enter the conversion or uncheck Remember for this line.`);
+        }
       }
       for (const line of toRemember.values()) {
         await trx(MATCHES).insert({
@@ -459,7 +474,7 @@ export class VendorInvoiceScanService {
     const term = typeof search === 'string' ? search.trim().slice(0, 100) : '';
     const query = sql(table).orderBy(label).orderBy('id').limit(50).offset(offset).select('id', { name: label });
     if (kind === 'item' || kind === 'charge') {
-      query.where({ purchasable: true }).select({ description: 'purchaseDescription' }, 'code', { cost: 'costPrice', sellPrice: 'sellPrice' });
+      query.where({ purchasable: true, active: true }).select({ description: 'purchaseDescription' }, 'code', { cost: 'costPrice', sellPrice: 'sellPrice' });
       if (kind === 'item') query.where({ type: 'inventory' });
       else query.whereNot({ type: 'inventory' }).whereNotNull('costAccountId');
       if (term) query.where(builder => builder.whereILike(label, `%${term}%`).orWhereILike('code', `%${term}%`).orWhereILike('purchaseDescription', `%${term}%`));
@@ -554,12 +569,12 @@ export class VendorInvoiceScanService {
       }
     }
     const ids = [...new Set(reconciled.entries.map(entry => entry.itemId))].sort((a, b) => a - b);
-    const itemQuery = sql<Item>('items').whereIn('id', ids).orderBy('id');
+    const itemQuery = sql<Item>('items').where({ active: true }).whereIn('id', ids).orderBy('id');
     const items = await (lock ? itemQuery.forUpdate() : itemQuery);
     const shippingId = Number(review.shipping) > 0 ? review.shippingItemId : null;
     for (const line of review.lines) {
       if (!line.removed && line.itemId && !items.some(item => item.id === line.itemId && item.type === 'inventory' && item.purchasable)) {
-        issues.push('One or more inventory items are missing, invalid, or no longer purchasable.');
+        issues.push('One or more inventory items are missing, inactive, or no longer purchasable.');
         break;
       }
     }

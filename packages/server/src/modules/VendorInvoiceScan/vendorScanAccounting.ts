@@ -17,7 +17,8 @@ const isoDate = (value: string) =>
 export function reconcileInvoice(review: Review) {
   const issues: string[] = [];
   const entries: BillEntryDto[] = [];
-  const shipping = scaled(review.shipping, 2);
+  // Older drafts may predate normalization of an empty delivery field.
+  const shipping = scaled(review.shipping === '' ? '0' : review.shipping, 2);
   const tax = scaled(review.tax, 2);
   const discount = scaled(review.discount, 2);
   const total = scaled(review.total, 2);

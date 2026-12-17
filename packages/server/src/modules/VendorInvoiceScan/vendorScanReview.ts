@@ -29,7 +29,7 @@ export function normalizeReview(value: Review): Review {
     shippingItemId: id(value.shippingItemId),
     taxRateId: id(value.taxRateId),
     total: str(value.total, 32),
-    shipping: str(value.shipping, 32),
+    shipping: str(value.shipping, 32) || '0.00',
     tax: str(value.tax, 32),
     discount: str(value.discount, 32),
     receiptChecked: value.receiptChecked === true,
