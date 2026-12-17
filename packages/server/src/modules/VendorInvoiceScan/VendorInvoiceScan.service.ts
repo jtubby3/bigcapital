@@ -88,6 +88,7 @@ export class VendorInvoiceScanService {
     const progress = status === 'processing' ? await this.scanProgress(id, version) : undefined;
     const review = this.review(row);
     let verifiedLineIndexesForReview: number[] | undefined;
+    const rememberedLineIndexes: number[] = [];
     let confidence: Scan['lineConfidence'];
     if (status === 'review' && review.vendorId &&
       review.lines.some(line => !line.removed && line.itemId)) {
@@ -99,7 +100,14 @@ export class VendorInvoiceScanService {
       const sql = this.db();
       const items = await sql('items').where({ type: 'inventory', purchasable: true, active: true })
         .select('id', 'name', 'code');
-      const packs = await this.suggest({ ...review, lines }, sql, items);
+      const { matchingPacks: packs, linked } = await this.suggest({ ...review, lines }, sql, items);
+      // A catalog suggestion alone does not establish a saved vendor link.
+      for (const index of linked) {
+        const source = review.lines[index];
+        if (source.itemId === lines[index].itemId && source.casesPerUnit === lines[index].casesPerUnit) {
+          rememberedLineIndexes.push(index);
+        }
+      }
       confidence = review.lines.map((line, index) =>
         lineConfidence(review, line, lines[index], packs.has(index)),
       );
@@ -108,6 +116,7 @@ export class VendorInvoiceScanService {
     return {
       id, name, status, version, billId, error,
       ...(progress && { progress }),
+      rememberedLineIndexes,
       verifiedLineIndexes: verifiedLineIndexesForReview,
       lineConfidence: confidence,
       review,
@@ -322,7 +331,8 @@ export class VendorInvoiceScanService {
   private async suggest(review: Review, sql: Knex, catalog?: Pick<Item, 'id' | 'name' | 'code'>[]) {
     const vendor = await sql('contacts').where({ id: review.vendorId, contactService: 'vendor' }).first();
     const matchingPacks = new Set<number>();
-    if (!vendor) return matchingPacks;
+    const linked = new Set<number>();
+    if (!vendor) return { matchingPacks, linked };
     const mappings = await sql(MATCHES).where({ vendorId: vendor.id })
       .whereIn('codeHash', review.lines.filter(line => line.code).map(line => hash(line.code)));
     const items = catalog ?? await this.scanItems(sql);
@@ -341,6 +351,7 @@ export class VendorInvoiceScanService {
       if (match && (match.billingUnit !== line.billingUnit || match.pack !== line.pack)) {
         line.attention = 'The vendor billing unit or pack changed. Verify the case conversion.';
       } else if (match) {
+        linked.add(index);
         matchingPacks.add(index);
         line.casesPerUnit ||= match.casesPerUnit;
       } else if (seed?.needsConversion) {
@@ -354,7 +365,7 @@ export class VendorInvoiceScanService {
       }
       line.attention = [...new Set([extractionNote, line.attention].filter(Boolean))].join(' ') || undefined;
     }
-    return matchingPacks;
+    return { matchingPacks, linked };
   }
 
   private checkVersion(row: { version: number }, expected: number) {

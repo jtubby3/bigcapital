@@ -569,7 +569,7 @@ export function VendorScanReview({
   const selectedScore = scores[lineIndex];
   const activeLines = review.lines.filter((entry) => !entry.removed);
   const removedCount = review.lines.length - activeLines.length;
-  const bulk = bulkMatches(review, saved.review);
+  const bulk = bulkMatches(review, saved.review, saved.remembered_line_indexes);
   const { confirmed } = bulk;
   const allConfirmed = bulk.products > 0 && confirmed === bulk.products;
   return (
@@ -769,21 +769,27 @@ export function VendorScanReview({
                       </Check>
                       <Check
                         checked={
-                          bulk.eligible > 0 && bulk.remembered === bulk.eligible
+                          bulk.codeCount > 0 &&
+                          bulk.remembered === bulk.codeCount
                         }
                         mixed={
-                          bulk.remembered > 0 && bulk.remembered < bulk.eligible
+                          bulk.remembered > 0 &&
+                          bulk.remembered < bulk.codeCount
                         }
                         disabled={!bulk.eligible}
                         describedBy={bulkHelpId}
                         onChange={(checked) =>
-                          applyBulk(bulk.remember(checked))
+                          applyBulk(
+                            bulk.remember(
+                              checked && bulk.pending < bulk.eligible,
+                            ),
+                          )
                         }
                       >
                         Remember all vendor codes
                         <span aria-hidden="true">
                           {' '}
-                          · {bulk.remembered}/{bulk.eligible}
+                          · {bulk.remembered}/{bulk.codeCount}
                         </span>
                       </Check>
                     </div>
@@ -793,7 +799,16 @@ export function VendorScanReview({
                         need review. Only confirmed items can be remembered for
                         this vendor.
                       </p>
-                      {bulk.remembered > 0 && (
+                      {bulk.stored.size > 0 && (
+                        <p role="status">
+                          {bulk.stored.size}{' '}
+                          {bulk.stored.size === 1
+                            ? 'vendor code saved'
+                            : 'vendor codes saved'}{' '}
+                          for future invoices.
+                        </p>
+                      )}
+                      {bulk.pending > 0 && (
                         <p>
                           Save Draft or Preview Purchase will save these vendor
                           codes for future invoices.
@@ -1027,11 +1042,16 @@ export function VendorScanReview({
                       Confirm product match
                     </Check>
                     <Check
-                      checked={!!line.remember}
-                      disabled={!canRemember(line, review.vendor_id)}
+                      checked={bulk.stored.has(line) || !!line.remember}
+                      disabled={
+                        bulk.stored.has(line) ||
+                        !canRemember(line, review.vendor_id)
+                      }
                       onChange={(remember) => patchLine({ remember })}
                     >
-                      Remember this vendor code
+                      {bulk.stored.has(line)
+                        ? 'Vendor code saved'
+                        : 'Remember this vendor code'}
                     </Check>
                     {unsavedMatch && (
                       <p>Select Save Draft to keep this match.</p>

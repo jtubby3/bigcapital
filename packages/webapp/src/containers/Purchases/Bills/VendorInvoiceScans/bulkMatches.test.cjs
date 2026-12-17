@@ -107,3 +107,40 @@ test('undo restores untouched verified rows without overwriting draft changes', 
   assert.equal(undone[0], saved.lines[0]);
   assert.equal(undone[1].shipped, '9');
 });
+test('saved mappings remain checked without resubmission and edits invalidate them', () => {
+  const a = { ...line, confirmed: true };
+  const b = { ...a, code: 'B' };
+  const saved = review(a, b);
+  const partial = bulkMatches(saved, saved, [0]);
+  assert.equal(partial.remembered, 1);
+  assert.equal(partial.pending, 0);
+  assert.deepEqual(
+    partial.remember(true).map((x) => x.remember),
+    [false, true],
+  );
+  const all = bulkMatches(saved, saved, [0, 1]);
+  assert.equal(all.remembered, 2);
+  assert.deepEqual(all.remember(true), saved.lines);
+  assert.deepEqual(all.remember(false), saved.lines);
+  for (const change of [
+    { code: 'x' },
+    { item_id: 4 },
+    { billing_unit: 'EA' },
+    { pack: '20' },
+    { cases_per_unit: '2' },
+    { removed: true },
+  ]) {
+    assert.equal(
+      bulkMatches(review({ ...a, ...change }, b), saved, [0, 1]).remembered,
+      1,
+    );
+  }
+  assert.equal(
+    bulkMatches({ ...saved, vendor_id: 8 }, saved, [0, 1]).remembered,
+    0,
+  );
+  assert.equal(
+    bulkMatches(review({ ...a, shipped: '5' }, b), saved, [0, 1]).remembered,
+    2,
+  );
+});

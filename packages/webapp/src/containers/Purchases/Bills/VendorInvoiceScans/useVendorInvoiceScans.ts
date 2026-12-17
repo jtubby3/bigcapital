@@ -94,6 +94,7 @@ export interface Scan extends ScanSummary {
   error?: string;
   files: ScanFile[];
   review?: Review;
+  remembered_line_indexes?: number[];
   verified_line_indexes?: number[];
   line_confidence?: (LineConfidence | null)[];
   progress?:

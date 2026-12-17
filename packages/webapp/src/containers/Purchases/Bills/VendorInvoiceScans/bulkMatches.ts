@@ -14,7 +14,11 @@ export function canRemember(line: ScanLine, vendor: Review['vendor_id']) {
   );
 }
 
-export function bulkMatches(review: Review, saved: Review) {
+export function bulkMatches(
+  review: Review,
+  saved: Review,
+  rememberedIndexes: number[] = [],
+) {
   const products = review.lines.filter((line) => !line.removed && line.item_id);
   const confirmed = products.filter((line) => line.confirmed);
   // One vendor code can store only one product and case conversion.
@@ -39,6 +43,30 @@ export function bulkMatches(review: Review, saved: Review) {
         canRemember(line, review.vendor_id) && !conflicts.has(line.code.trim()),
     ),
   );
+  const stored = new Set<ScanLine>();
+  if (saved.vendor_id === review.vendor_id) {
+    for (const index of rememberedIndexes) {
+      const current = review.lines[index];
+      const original = saved.lines[index];
+      if (
+        current &&
+        original &&
+        !current.removed &&
+        current.item_id &&
+        current.code === original.code &&
+        current.item_id === original.item_id &&
+        current.billing_unit === original.billing_unit &&
+        current.pack === original.pack &&
+        current.cases_per_unit === original.cases_per_unit
+      ) {
+        stored.add(current);
+        eligible.delete(current);
+      }
+    }
+  }
+  const pending = confirmed.filter(
+    (line) => eligible.has(line) && line.remember,
+  ).length;
   const savedMatch = (line: ScanLine, index: number) => {
     const original = saved.lines[index];
     return (
@@ -65,9 +93,11 @@ export function bulkMatches(review: Review, saved: Review) {
         line.confirmed &&
         !savedMatch(line, index),
     ),
+    stored,
+    pending,
     eligible: eligible.size,
-    remembered: confirmed.filter((line) => eligible.has(line) && line.remember)
-      .length,
+    remembered: stored.size + pending,
+    codeCount: products.filter((line) => line.code.trim()).length,
     conflicts: conflicts.size,
     confirm(checked: boolean) {
       return review.lines.map((line, index) => {
