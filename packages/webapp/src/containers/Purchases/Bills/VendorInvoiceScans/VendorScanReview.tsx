@@ -12,6 +12,7 @@ import {
   InputGroup,
   TextArea,
 } from '@blueprintjs/core';
+import { isEqual } from 'lodash';
 import { Prompt } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { VendorScanOptionPicker, Picker } from './VendorScanOptionPicker';
@@ -27,6 +28,7 @@ import {
   scanError,
   useVendorScanApi,
 } from './useVendorInvoiceScans';
+import { bulkMatches, canRemember } from './bulkMatches';
 import styles from './VendorInvoiceScans.module.scss';
 
 const makeLine = (): ScanLine => ({
@@ -111,17 +113,22 @@ function Check({
   onChange,
   disabled,
   describedBy,
+  mixed = false,
 }: {
   children: ReactNode;
   checked: boolean;
   onChange: (checked: boolean) => void;
   disabled?: boolean;
   describedBy?: string;
+  mixed?: boolean;
 }) {
   return (
     <label className={styles.check}>
       <input
         type="checkbox"
+        ref={(input) => {
+          if (input) input.indeterminate = mixed;
+        }}
         checked={checked}
         onChange={(event) => onChange(event.target.checked)}
         disabled={disabled}
@@ -237,6 +244,7 @@ export function VendorScanReview({
   const stale = scan.version !== saved.version;
   const stockHelpId = useId();
   const matchProgressId = useId();
+  const bulkHelpId = useId();
   const suggestionsId = useId();
   const lineEditor = useRef<HTMLDivElement>(null);
   const lineList = useRef<HTMLUListElement>(null);
@@ -363,7 +371,13 @@ export function VendorScanReview({
   function patchLine(patch: Partial<ScanLine>) {
     update({
       lines: review.lines.map((entry, index) =>
-        index === lineIndex ? { ...entry, ...patch } : entry,
+        index === lineIndex
+          ? {
+              ...entry,
+              ...patch,
+              ...(patch.confirmed === false ? { remember: false } : {}),
+            }
+          : entry,
       ),
     });
   }
@@ -396,6 +410,12 @@ export function VendorScanReview({
     } else if (entryRect.bottom > listRect.bottom) {
       list.scrollTop += entryRect.bottom - listRect.bottom;
     }
+  }
+
+  function applyBulk(lines: ScanLine[]) {
+    const next = { ...review, lines };
+    setReview(isEqual(next, saved.review) ? saved.review : next);
+    setPreview(undefined);
   }
 
   function confirmVerified() {
@@ -533,9 +553,9 @@ export function VendorScanReview({
   const selectedScore = scores[lineIndex];
   const activeLines = review.lines.filter((entry) => !entry.removed);
   const removedCount = review.lines.length - activeLines.length;
-  const confirmed = review.lines.filter(
-    (entry) => !entry.removed && entry.confirmed && entry.item_id,
-  ).length;
+  const bulk = bulkMatches(review, saved.review);
+  const { confirmed } = bulk;
+  const allConfirmed = bulk.products > 0 && confirmed === bulk.products;
   return (
     <>
       <Prompt
@@ -709,6 +729,67 @@ export function VendorScanReview({
                     >
                       Confirm all verified matches
                     </Button>
+                  </div>
+                  <div
+                    className={styles.bulkMatches}
+                    role="group"
+                    aria-label="Entire invoice"
+                  >
+                    <div className={styles.bulkOptions}>
+                      <Check
+                        checked={allConfirmed}
+                        mixed={confirmed > 0 && !allConfirmed}
+                        disabled={
+                          !bulk.products || (allConfirmed && !bulk.canUndo)
+                        }
+                        describedBy={bulkHelpId}
+                        onChange={(checked) => applyBulk(bulk.confirm(checked))}
+                      >
+                        Confirm all product matches
+                        <span aria-hidden="true">
+                          {' '}
+                          · {confirmed}/{bulk.products}
+                        </span>
+                      </Check>
+                      <Check
+                        checked={
+                          bulk.eligible > 0 && bulk.remembered === bulk.eligible
+                        }
+                        mixed={
+                          bulk.remembered > 0 && bulk.remembered < bulk.eligible
+                        }
+                        disabled={!bulk.eligible}
+                        describedBy={bulkHelpId}
+                        onChange={(checked) =>
+                          applyBulk(bulk.remember(checked))
+                        }
+                      >
+                        Remember all vendor codes
+                        <span aria-hidden="true">
+                          {' '}
+                          · {bulk.remembered}/{bulk.eligible}
+                        </span>
+                      </Check>
+                    </div>
+                    <div id={bulkHelpId}>
+                      <p>
+                        Applies to the entire invoice, including matches that
+                        need review. Only confirmed items can be remembered for
+                        this vendor.
+                      </p>
+                      {bulk.remembered > 0 && (
+                        <p>
+                          Save Draft or Preview Purchase will save these vendor
+                          codes for future invoices.
+                        </p>
+                      )}
+                      {bulk.conflicts > 0 && (
+                        <p>
+                          Conflicting vendor codes are skipped. Check the
+                          products and pack sizes on those lines.
+                        </p>
+                      )}
+                    </div>
                   </div>
                   <Check checked={reviewOnly} onChange={setReviewOnly}>
                     Show only items needing review
@@ -925,20 +1006,13 @@ export function VendorScanReview({
                     <Check
                       checked={line.confirmed}
                       disabled={!line.item_id}
-                      onChange={(confirmed) =>
-                        patchLine({
-                          confirmed,
-                          ...(!confirmed ? { remember: false } : {}),
-                        })
-                      }
+                      onChange={(confirmed) => patchLine({ confirmed })}
                     >
                       Confirm product match
                     </Check>
                     <Check
                       checked={!!line.remember}
-                      disabled={
-                        !line.confirmed || !line.code || !review.vendor_id
-                      }
+                      disabled={!canRemember(line, review.vendor_id)}
                       onChange={(remember) => patchLine({ remember })}
                     >
                       Remember this vendor code
