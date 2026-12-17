@@ -451,6 +451,9 @@ export function VendorScanReview({
     setPicker({
       kind: 'item',
       label: 'Choose inventory item',
+      currentItem: line.item_id
+        ? { id: line.item_id, name: line.item_name || `#${line.item_id}` }
+        : undefined,
       choose: (item) => selectItem(item, false),
     });
   }
@@ -943,34 +946,41 @@ export function VendorScanReview({
                     {unsavedMatch && (
                       <p>Select Save Draft to keep this match.</p>
                     )}
-                    <h5 className={styles.groupHeading}>Quantity and cost</h5>
-                    <div className={styles.fields}>
-                      <Input
-                        label="Shipped quantity"
-                        value={line.shipped}
-                        decimal
-                        onChange={(shipped) => patchLine({ shipped })}
-                      />
-                      <Input
-                        label="Price per vendor billing unit"
-                        value={line.unit_price}
-                        decimal
-                        onChange={(unit_price) => patchLine({ unit_price })}
-                      />
-                      <Input
-                        label="Invoice line amount"
-                        value={line.amount}
-                        decimal
-                        onChange={(amount) => patchLine({ amount })}
-                      />
-                      <Input
-                        label="Cases per vendor billing unit"
-                        value={line.cases_per_unit}
-                        decimal
-                        onChange={(cases_per_unit) =>
-                          patchLine({ cases_per_unit, confirmed: false })
-                        }
-                      />
+                    <div className={styles.costGroup}>
+                      <div className={styles.costHeading}>
+                        <h5>Quantity and cost</h5>
+                        {line.billing_unit && (
+                          <span>Vendor billing unit · {line.billing_unit}</span>
+                        )}
+                      </div>
+                      <div className={styles.costFields}>
+                        <Input
+                          label="Shipped quantity"
+                          value={line.shipped}
+                          decimal
+                          onChange={(shipped) => patchLine({ shipped })}
+                        />
+                        <Input
+                          label="Unit price"
+                          value={line.unit_price}
+                          decimal
+                          onChange={(unit_price) => patchLine({ unit_price })}
+                        />
+                        <Input
+                          label="Line amount"
+                          value={line.amount}
+                          decimal
+                          onChange={(amount) => patchLine({ amount })}
+                        />
+                        <Input
+                          label="Cases per unit"
+                          value={line.cases_per_unit}
+                          decimal
+                          onChange={(cases_per_unit) =>
+                            patchLine({ cases_per_unit, confirmed: false })
+                          }
+                        />
+                      </div>
                     </div>
                     <details className={styles.vendorDetails}>
                       <summary>Vendor item details</summary>

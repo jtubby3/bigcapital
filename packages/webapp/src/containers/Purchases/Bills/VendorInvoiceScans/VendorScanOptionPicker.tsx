@@ -6,6 +6,7 @@ import {
   InputGroup,
   Spinner,
 } from '@blueprintjs/core';
+import { useItem } from '@/hooks/query/items/queries';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import {
   Option,
@@ -20,6 +21,7 @@ export interface Picker {
   label: string;
   choose: (value: Option | null) => void;
   canClear?: boolean;
+  currentItem?: Pick<Option, 'id' | 'name'>;
 }
 
 export function VendorScanOptionPicker({
@@ -31,6 +33,8 @@ export function VendorScanOptionPicker({
 }) {
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
+  const current = picker.currentItem;
+  const { data: item } = useItem(current?.id, { retry: false });
   const { http, key } = useVendorScanApi();
   useEffect(() => {
     const timeout = setTimeout(() => setQuery(search.trim()), 180);
@@ -51,6 +55,9 @@ export function VendorScanOptionPicker({
     retry: false,
   });
   const rows = options.data?.pages.flat() || [];
+  const alternatives = current
+    ? rows.filter((row) => row.id !== current.id)
+    : rows;
   function choose(option: Option | null) {
     picker.choose(option);
     onClose();
@@ -63,6 +70,19 @@ export function VendorScanOptionPicker({
       onClose={onClose}
     >
       <div className={styles.dialogBody}>
+        {current && (
+          <section
+            className={styles.currentItem}
+            aria-label="Currently selected"
+          >
+            <span>Currently selected</span>
+            <strong>{item?.name || current.name}</strong>
+            {item?.code && <small>Code · {item.code}</small>}
+            {item?.purchaseDescription && (
+              <small>{item.purchaseDescription}</small>
+            )}
+          </section>
+        )}
         <InputGroup
           value={search}
           onChange={(event) => setSearch(event.target.value)}
@@ -86,6 +106,9 @@ export function VendorScanOptionPicker({
         {search.trim() === query && rows.length === 0 && !options.isPending && (
           <p>No matches found.</p>
         )}
+        {search.trim() === query &&
+          rows.length > 0 &&
+          alternatives.length === 0 && <p>Only the current item matches.</p>}
         <div className={styles.options}>
           {picker.canClear && (
             <Button minimal onClick={() => choose(null)}>
@@ -93,7 +116,7 @@ export function VendorScanOptionPicker({
             </Button>
           )}
           {search.trim() === query &&
-            rows.map((option) => (
+            alternatives.map((option) => (
               <Button
                 alignText="left"
                 key={option.id}
