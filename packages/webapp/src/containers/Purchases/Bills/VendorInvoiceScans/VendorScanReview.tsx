@@ -95,9 +95,12 @@ function SelectField({
 }) {
   return (
     <div className={styles.field}>
-      <span className={styles.fieldLabel}>{label}</span>
+      <span className={styles.fieldLabel}>
+        {label.charAt(0).toUpperCase() + label.slice(1)}
+      </span>
       <Button
         alignText="left"
+        rightIcon="caret-down"
         onClick={onClick}
         fill
         aria-label={value ? `Change ${label}: ${value}` : `Choose ${label}`}
@@ -1174,7 +1177,7 @@ export function VendorScanReview({
               </p>
             )}
           </section>
-          <details className={styles.disclosure}>
+          <details className={`${styles.disclosure} ${styles.invoiceDetails}`}>
             <summary>
               Invoice details
               <span className={styles.invoiceSummary}>
@@ -1186,7 +1189,12 @@ export function VendorScanReview({
                   .join(' · ')}
               </span>
             </summary>
-            <div className={styles.fields}>
+            {review.vendor_name && !review.vendor_id && (
+              <p className={styles.draftHint}>
+                Vendor read from invoice: {review.vendor_name}
+              </p>
+            )}
+            <div className={styles.invoiceFields}>
               <SelectField
                 label="vendor"
                 value={
@@ -1196,11 +1204,6 @@ export function VendorScanReview({
                 }
                 onClick={chooseVendor}
               />
-              {review.vendor_name && !review.vendor_id && (
-                <p className={styles.field}>
-                  Vendor read from invoice: {review.vendor_name}
-                </p>
-              )}
               <Input
                 label="Vendor invoice number"
                 value={review.invoice_number}
@@ -1253,6 +1256,9 @@ export function VendorScanReview({
                 }
                 onClick={() => chooseField('branch_id', 'branch', 'branch')}
               />
+            </div>
+            <h3 className={styles.amountHeading}>Amounts</h3>
+            <div className={styles.amountFields}>
               <Input
                 label="Invoice total before shipping"
                 value={beforeShipping ?? ''}
@@ -1262,6 +1268,20 @@ export function VendorScanReview({
                   setPreview(undefined);
                 }}
               />
+              <Input
+                label="Discount"
+                value={review.discount}
+                decimal
+                onChange={(discount) => update({ discount })}
+              />
+              <Input
+                label="Tax"
+                value={review.tax}
+                decimal
+                onChange={(tax) => update({ tax })}
+              />
+            </div>
+            <div className={styles.chargeFields}>
               <Input
                 label="Delivery charge"
                 value={review.shipping}
@@ -1284,18 +1304,6 @@ export function VendorScanReview({
                   }
                 />
               )}
-              <Input
-                label="Discount"
-                value={review.discount}
-                decimal
-                onChange={(discount) => update({ discount })}
-              />
-              <Input
-                label="Tax"
-                value={review.tax}
-                decimal
-                onChange={(tax) => update({ tax })}
-              />
               {Number(review.tax) > 0 && (
                 <SelectField
                   label="tax rate"
@@ -1314,7 +1322,7 @@ export function VendorScanReview({
               </Callout>
             ) : (
               <div
-                className={styles.row}
+                className={styles.billTotal}
                 role="status"
                 aria-label="Bill total including shipping"
               >
