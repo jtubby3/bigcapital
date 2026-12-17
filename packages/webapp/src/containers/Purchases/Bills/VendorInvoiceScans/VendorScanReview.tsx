@@ -29,6 +29,7 @@ import {
   useVendorScanApi,
 } from './useVendorInvoiceScans';
 import { bulkMatches, canRemember } from './bulkMatches';
+import { adjustShipping } from './invoiceTotals';
 import styles from './VendorInvoiceScans.module.scss';
 
 const makeLine = (): ScanLine => ({
@@ -240,7 +241,19 @@ export function VendorScanReview({
       >
     >
   >({});
-  const dirty = review !== saved.review;
+  const [enteredTotal, setEnteredTotal] = useState<string>();
+  const beforeShipping =
+    enteredTotal ??
+    adjustShipping(saved.review.total, saved.review.shipping, 'exclude');
+  const amountsChanged =
+    enteredTotal !== undefined || review.shipping !== saved.review.shipping;
+  const billTotal = amountsChanged
+    ? beforeShipping === null
+      ? null
+      : adjustShipping(beforeShipping, review.shipping, 'include')
+    : review.total;
+  const invalidAmounts = billTotal === null || beforeShipping === null;
+  const dirty = review !== saved.review || enteredTotal !== undefined;
   const stale = scan.version !== saved.version;
   const stockHelpId = useId();
   const matchProgressId = useId();
@@ -354,6 +367,7 @@ export function VendorScanReview({
   }, [dirty]);
 
   function reset(value: Scan & { review: Review }) {
+    setEnteredTotal(undefined);
     setSaved(value);
     setReview(value.review);
     setPreview(undefined);
@@ -495,15 +509,17 @@ export function VendorScanReview({
   }
 
   async function save() {
+    if (billTotal === null || beforeShipping === null) return;
     setSaving(true);
     try {
       const { data } = await http.put<Scan & { review: Review }>(
         `/${scan.id}`,
         {
           version: saved.version,
-          review,
+          review: { ...review, total: billTotal },
         },
       );
+      setEnteredTotal(undefined);
       setSaved(data);
       setReview(data.review);
       onChange(data);
@@ -587,7 +603,7 @@ export function VendorScanReview({
           </Button>
           <Button
             icon="floppy-disk"
-            disabled={busy || stale || !dirty}
+            disabled={busy || stale || !dirty || invalidAmounts}
             onClick={() => run(save)}
           >
             Save Draft
@@ -595,7 +611,7 @@ export function VendorScanReview({
           <Button
             intent="primary"
             icon="eye-open"
-            disabled={busy || stale}
+            disabled={busy || stale || invalidAmounts}
             onClick={checkPurchase}
           >
             Preview Purchase
@@ -1208,16 +1224,13 @@ export function VendorScanReview({
                 onClick={() => chooseField('branch_id', 'branch', 'branch')}
               />
               <Input
-                label="Invoice total"
-                value={review.total}
+                label="Invoice total before shipping"
+                value={beforeShipping ?? ''}
                 decimal
-                onChange={(total) => update({ total })}
-              />
-              <Input
-                label="Discount"
-                value={review.discount}
-                decimal
-                onChange={(discount) => update({ discount })}
+                onChange={(value) => {
+                  setEnteredTotal(value);
+                  setPreview(undefined);
+                }}
               />
               <Input
                 label="Delivery charge"
@@ -1242,6 +1255,12 @@ export function VendorScanReview({
                 />
               )}
               <Input
+                label="Discount"
+                value={review.discount}
+                decimal
+                onChange={(discount) => update({ discount })}
+              />
+              <Input
                 label="Tax"
                 value={review.tax}
                 decimal
@@ -1258,6 +1277,23 @@ export function VendorScanReview({
                 />
               )}
             </div>
+            {invalidAmounts ? (
+              <Callout intent="warning" role="alert">
+                Check the invoice amount before shipping and the delivery
+                charge. Enter nonnegative amounts with up to two decimal places.
+              </Callout>
+            ) : (
+              <div
+                className={styles.row}
+                role="status"
+                aria-label="Bill total including shipping"
+              >
+                <strong>Bill total including shipping</strong>
+                <strong>
+                  {billTotal ? money(billTotal, review.currency) : '—'}
+                </strong>
+              </div>
+            )}
           </details>
           <section className={styles.panel} aria-label="Review actions">
             <Check
@@ -1315,14 +1351,22 @@ export function VendorScanReview({
                           .toFixed(6),
                       )}
                     </dd>
-                    <dt>Delivery</dt>
+                    <dt>Invoice total before shipping</dt>
+                    <dd>
+                      {beforeShipping
+                        ? money(beforeShipping, review.currency)
+                        : '—'}
+                    </dd>
+                    <dt>Delivery charge</dt>
                     <dd>{money(review.shipping, review.currency)}</dd>
                     <dt>Tax</dt>
                     <dd>{money(review.tax, review.currency)}</dd>
                     <dt>Discount</dt>
                     <dd>{money(review.discount, review.currency)}</dd>
-                    <dt>Invoice total</dt>
-                    <dd>{money(review.total, review.currency)}</dd>
+                    <dt>Bill total including shipping</dt>
+                    <dd>
+                      {billTotal ? money(billTotal, review.currency) : '—'}
+                    </dd>
                     {review.warehouse_id && (
                       <>
                         <dt>Warehouse</dt>
