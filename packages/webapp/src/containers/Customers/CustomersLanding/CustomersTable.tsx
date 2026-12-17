@@ -1,5 +1,6 @@
 import * as FF from 'fp-ts/function';
-import React, { useCallback } from 'react';
+import React from 'react';
+import { isEqual } from 'lodash';
 import { useHistory } from 'react-router-dom';
 import { ActionsMenu, useCustomersTableColumns } from './components';
 import { CustomersEmptyStatus } from './CustomersEmptyStatus';
@@ -18,7 +19,6 @@ import {
   TableSkeletonRows,
   TableSkeletonHeader,
 } from '@/components';
-import { DRAWERS } from '@/constants/drawers';
 import { TABLES } from '@/constants/tables';
 import { withAlertActions } from '@/containers/Alert/withAlertActions';
 import { withDialogActions } from '@/containers/Dialog/withDialogActions';
@@ -37,6 +37,8 @@ interface CustomersTableInnerProps
 
 type CustomerRow = Pick<Customer, 'id'>;
 type SortBy = Array<{ id: string; desc: boolean }>;
+const emptyCustomers: Customer[] = [];
+const getCustomerRowId = (customer: CustomerRow) => String(customer.id);
 
 /**
  * Customers table.
@@ -72,6 +74,9 @@ function CustomersTableInner({
     isCustomersLoading,
     isCustomersFetching,
     customersSettings,
+    mobileError,
+    retryMobile,
+    salesOverviewMetric,
   } = useCustomersListContext();
   const customersTableSize = customersSettings?.tableSize as string | undefined;
 
@@ -90,21 +95,24 @@ function CustomersTableInner({
       pageIndex: number;
       sortBy: SortBy;
     }) => {
+      setCustomersSelectedRows([]);
       setCustomersTableState({
         pageIndex,
         pageSize,
         sortBy,
       });
     },
-    [setCustomersTableState],
+    [setCustomersSelectedRows, setCustomersTableState],
   );
 
   const handleSelectedRowsChange = React.useCallback(
     (selectedFlatRows: Array<{ original: CustomerRow }>) => {
       const selectedIds = selectedFlatRows?.map((row) => row.original.id) || [];
-      setCustomersSelectedRows(selectedIds);
+      if (!isEqual(selectedIds, customersSelectedRows)) {
+        setCustomersSelectedRows(selectedIds);
+      }
     },
-    [setCustomersSelectedRows],
+    [customersSelectedRows, setCustomersSelectedRows],
   );
 
   // Handles the customer delete action.
@@ -133,7 +141,7 @@ function CustomersTableInner({
 
   // Handle view detail contact.
   const handleViewDetailCustomer = ({ id }: CustomerRow) => {
-    openDrawer(DRAWERS.CUSTOMER_DETAILS, { customerId: id });
+    history.push(`/customers/${id}`);
   };
 
   // Handle cell click.
@@ -141,9 +149,7 @@ function CustomersTableInner({
     cell: { row: { original: CustomerRow } },
     _event: React.MouseEvent,
   ) => {
-    openDrawer(DRAWERS.CUSTOMER_DETAILS, {
-      customerId: cell.row.original.id,
-    });
+    history.push(`/customers/${cell.row.original.id}`);
   };
 
   if (isEmptyStatus) {
@@ -153,9 +159,25 @@ function CustomersTableInner({
   return (
     <DashboardContentTable>
       <DataTable
+        mobileError={mobileError}
+        onMobileRetry={retryMobile}
+        mobileCardColumns={[
+          'display_name',
+          'company_name',
+          'work_phone',
+          'balance',
+        ]}
+        key={JSON.stringify([
+          salesOverviewMetric,
+          customersTableState.filterRoles,
+          customersTableState.inactiveMode,
+          customersTableState.viewSlug,
+          customersTableState.customViewId,
+        ])}
         noInitialFetch={true}
         columns={columns}
-        data={customers ?? []}
+        getRowId={getCustomerRowId}
+        data={customers ?? emptyCustomers}
         loading={isCustomersLoading}
         headerLoading={isCustomersLoading}
         progressBarLoading={isCustomersFetching}
@@ -166,13 +188,15 @@ function CustomersTableInner({
         spinnerProps={{ size: 30 }}
         pagination={true}
         rowTestId={'customer-row'}
-        initialPageSize={customersTableState?.pageSize ?? 10}
+        initialPageIndex={customersTableState?.pageIndex ?? 0}
+        initialPageSize={customersTableState?.pageSize ?? 20}
+        initialSortBy={customersTableState?.sortBy ?? []}
         manualSortBy={true}
         manualPagination={true}
         rowsCount={pagination?.total ?? 0}
         onSelectedRowsChange={handleSelectedRowsChange}
         selectedRowsIds={customersSelectedRows}
-        autoResetSelectedRows={false}
+        autoResetSelectedRows={true}
         autoResetSortBy={false}
         autoResetPage={false}
         TableLoadingRenderer={TableSkeletonRows}

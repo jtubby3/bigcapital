@@ -1,4 +1,5 @@
 import classNames from 'classnames';
+import { ItemEntriesQuantityFooter } from './ItemEntriesQuantityFooter';
 import React, { useCallback } from 'react';
 import { useEditableItemsEntriesColumns } from './components';
 import {
@@ -20,7 +21,9 @@ import { useFeatureCan } from '@/hooks/state';
 import { useUncontrolled } from '@/hooks/useUncontrolled';
 
 interface ItemsEntriesTableProps {
+  autoFocus?: boolean;
   initialValue?: ItemEntry[];
+  showTotalQuantity?: boolean;
   value?: ItemEntry[];
   onChange?: (entries: ItemEntry[]) => void;
   taxRates?: TaxRate[];
@@ -61,7 +64,10 @@ export function ItemsEntriesTable(props: ItemsEntriesTableProps) {
         handleChange,
       }}
     >
-      <ItemEntriesTableRoot />
+      <ItemEntriesTableRoot
+        showTotalQuantity={props.showTotalQuantity}
+        autoFocus={props.autoFocus}
+      />
     </ItemEntriesTableProvider>
   );
 }
@@ -70,7 +76,13 @@ export function ItemsEntriesTable(props: ItemsEntriesTableProps) {
  * Items entries table logic.
  * @returns {JSX.Element}
  */
-function ItemEntriesTableRoot() {
+function ItemEntriesTableRoot({
+  showTotalQuantity,
+  autoFocus = true,
+}: {
+  showTotalQuantity?: boolean;
+  autoFocus?: boolean;
+}) {
   const {
     localValue,
     defaultEntry,
@@ -123,6 +135,9 @@ function ItemEntriesTableRoot() {
       className={classNames(CLASSES.DATATABLE_EDITOR_ITEMS_ENTRIES)}
       columns={columns}
       data={localValue}
+      {...(showTotalQuantity
+        ? { TableFooterRenderer: ItemEntriesQuantityFooter }
+        : {})}
       sticky={true}
       progressBarLoading={isItemFetching}
       cellsLoading={isItemFetching}
@@ -133,7 +148,7 @@ function ItemEntriesTableRoot() {
         errors: errors || [],
         updateData: handleUpdateData,
         removeRow: handleRemoveRow,
-        autoFocus: ['itemId', 0],
+        autoFocus: autoFocus ? ['itemId', 0] : undefined,
         currencyCode,
       }}
     />

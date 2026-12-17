@@ -29,6 +29,7 @@ const commonInvalidateQueries = (
   queryClient: ReturnType<typeof useQueryClient>,
 ) => {
   queryClient.invalidateQueries({ queryKey: customersKeys.all() });
+  queryClient.invalidateQueries({ queryKey: ['customers-workspace'] });
 };
 
 export function useCustomers(
@@ -168,7 +169,8 @@ export function useEditCustomerOpeningBalance(
 export function useRefreshCustomers() {
   const queryClient = useQueryClient();
   return {
-    refresh: () =>
-      queryClient.invalidateQueries({ queryKey: customersKeys.all() }),
+    refresh: () => {
+      commonInvalidateQueries(queryClient);
+    },
   };
 }

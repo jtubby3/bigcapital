@@ -6,10 +6,13 @@ import {
   Intent,
   Switch,
   Alignment,
+  InputGroup,
 } from '@blueprintjs/core';
 import * as FF from 'fp-ts/function';
 import { isEmpty } from 'lodash';
+import { useState } from 'react';
 import { useHistory } from 'react-router-dom';
+import { CustomerTypesButton } from '../CustomerTypes/CustomerTypesButton';
 import { useCustomersListContext } from './CustomersListProvider';
 import { useBulkDeleteCustomersDialog } from './hooks/use-bulk-delete-customers-dialog';
 import { withCustomers } from './withCustomers';
@@ -26,8 +29,13 @@ import {
   DashboardFilterButton,
   DashboardRowsHeightButton,
   DashboardActionsBar,
+  AppToaster,
 } from '@/components';
-import { CustomerAction, AbilitySubject } from '@/constants/abilityOption';
+import {
+  CustomerAction,
+  AbilitySubject,
+  ReportsAction,
+} from '@/constants/abilityOption';
 import { DialogsName } from '@/constants/dialogs';
 import { withDialogActions } from '@/containers/Dialog/withDialogActions';
 import { useSaveSettings } from '@/hooks/query';
@@ -57,15 +65,11 @@ function CustomerActionsBar({
   // #withDialogActions
   openDialog,
 }: CustomerActionsBarInnerProps) {
+  const [search, setSearch] = useState('');
   const { mutateAsync: saveSettings } = useSaveSettings();
 
-  const bulkDelete = useBulkDeleteCustomersDialog();
-  const { openBulkDeleteDialog } = bulkDelete;
-  // `isValidatingBulkDeleteCustomers` is not on the hook's return type — preserved
-  // latent bug (the value would be undefined at runtime anyway).
-  const isValidatingBulkDeleteCustomers = (
-    bulkDelete as { isValidatingBulkDeleteCustomers?: boolean }
-  ).isValidatingBulkDeleteCustomers;
+  const { openBulkDeleteDialog, isValidatingBulkDelete } =
+    useBulkDeleteCustomersDialog();
 
   // History context.
   const history = useHistory();
@@ -86,12 +90,20 @@ function CustomerActionsBar({
   };
 
   // Handle Customers bulk delete button click.,
-  const handleBulkDelete = () => {
-    openBulkDeleteDialog(customersSelectedRows as number[]);
+  const handleBulkDelete = async () => {
+    try {
+      await openBulkDeleteDialog(customersSelectedRows as number[]);
+    } catch {
+      AppToaster.show({
+        intent: Intent.DANGER,
+        message: 'Unable to validate selected customers. Please try again.',
+      });
+    }
   };
 
   const handleTabChange = (view?: { slug?: string }) => {
     setCustomersTableState({
+      pageIndex: 0,
       viewSlug: view ? view.slug : null,
     });
   };
@@ -100,7 +112,7 @@ function CustomerActionsBar({
     event: React.ChangeEvent<HTMLInputElement>,
   ) => {
     const checked = event.target.checked;
-    setCustomersTableState({ inactiveMode: checked });
+    setCustomersTableState({ inactiveMode: checked, pageIndex: 0 });
   };
 
   // Handle click a refresh customers
@@ -111,7 +123,7 @@ function CustomerActionsBar({
   // Handle table row size change.
   const handleTableRowSizeChange = (size: string) => {
     saveSettings({
-      options: [{ group: 'customers', key: 'tableSize', value: size }],
+      options: [{ group: 'customers', key: 'table_size', value: size }],
     });
   };
 
@@ -133,13 +145,31 @@ function CustomerActionsBar({
     return (
       <DashboardActionsBar>
         <NavbarGroup>
+          <Can
+            I={ReportsAction.READ_CUSTOMERS_TRANSACTIONS}
+            a={AbilitySubject.Report}
+          >
+            <Button
+              minimal
+              icon="document"
+              onClick={() =>
+                history.push(
+                  `/customers/statements/new${customersSelectedRows.length ? `?customerIds=${customersSelectedRows.join(',')}` : ''}`,
+                  { statementReturnTo: { pathname: '/customers' } },
+                )
+              }
+            >
+              Create statements
+            </Button>
+          </Can>
           <Button
             className={Classes.MINIMAL}
             icon={<Icon icon="trash-16" iconSize={16} />}
             text={<T id={'delete'} />}
             intent={Intent.DANGER}
             onClick={handleBulkDelete}
-            disabled={isValidatingBulkDeleteCustomers}
+            disabled={isValidatingBulkDelete}
+            loading={isValidatingBulkDelete}
           />
         </NavbarGroup>
       </DashboardActionsBar>
@@ -149,6 +179,58 @@ function CustomerActionsBar({
   return (
     <DashboardActionsBar>
       <NavbarGroup>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            setCustomersTableState({
+              pageIndex: 0,
+              filterRoles: [
+                ...customersFilterConditions.filter(
+                  (role) => !(role as any)._customerSearch,
+                ),
+                ...(search.trim()
+                  ? [
+                      {
+                        fieldKey: 'display_name',
+                        comparator: 'contains',
+                        condition: 'and',
+                        value: search.trim(),
+                        _customerSearch: true,
+                      },
+                    ]
+                  : []),
+              ] as IFilterRole[],
+            });
+          }}
+          style={{ marginRight: 12, maxWidth: 240 }}
+        >
+          <InputGroup
+            aria-label="Search customers"
+            placeholder="Search customers…"
+            leftIcon="search"
+            value={search}
+            onChange={(event) => {
+              const value = event.target.value;
+              setSearch(value);
+              if (!value)
+                setCustomersTableState({
+                  pageIndex: 0,
+                  filterRoles: customersFilterConditions.filter(
+                    (role) => !(role as any)._customerSearch,
+                  ),
+                });
+            }}
+            rightElement={
+              <Button
+                minimal
+                small
+                type="submit"
+                aria-label="Apply customer search"
+                icon="arrow-right"
+              />
+            }
+          />
+        </form>
         <DashboardActionViewsList
           resourceName={'customers'}
           views={customersViews}
@@ -166,13 +248,37 @@ function CustomerActionsBar({
           />
           <NavbarDivider />
         </Can>
+        <Can I={CustomerAction.View} a={AbilitySubject.Customer}>
+          <CustomerTypesButton />
+          <Can
+            I={ReportsAction.READ_CUSTOMERS_TRANSACTIONS}
+            a={AbilitySubject.Report}
+          >
+            <Button
+              minimal
+              icon="document"
+              onClick={() =>
+                history.push(
+                  `/customers/statements/new${customersSelectedRows.length ? `?customerIds=${customersSelectedRows.join(',')}` : ''}`,
+                  { statementReturnTo: { pathname: '/customers' } },
+                )
+              }
+            >
+              Create statements
+            </Button>
+          </Can>
+          <NavbarDivider />
+        </Can>
         <AdvancedFilterPopover
           advancedFilterProps={{
             conditions: customersFilterConditions,
             defaultFieldKey: 'display_name',
             fields: fields,
             onFilterChange: (filterConditions: IFilterRole[]) => {
-              setCustomersTableState({ filterRoles: filterConditions });
+              setCustomersTableState({
+                filterRoles: filterConditions,
+                pageIndex: 0,
+              });
             },
           }}
         >
@@ -201,7 +307,7 @@ function CustomerActionsBar({
         />
         <NavbarDivider />
         <DashboardRowsHeightButton
-          initialValue={customersTableSize}
+          value={customersTableSize}
           onChange={handleTableRowSizeChange}
         />
         <NavbarDivider />
@@ -217,6 +323,7 @@ function CustomerActionsBar({
         <Button
           className={Classes.MINIMAL}
           icon={<Icon icon="refresh-16" iconSize={14} />}
+          aria-label="Refresh customers"
           onClick={handleRefreshBtnClick}
         />
       </NavbarGroup>

@@ -1,6 +1,7 @@
-import { Button, Intent, Text, Spinner } from '@blueprintjs/core';
+import { Button, Callout, Intent, Text, Spinner } from '@blueprintjs/core';
 import { isEmpty } from 'lodash';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { AttachmentPreviewDialog } from './AttachmentPreviewDialog';
 import styles from './UploadAttachmentPopoverContent.module.scss';
 import { Box, Group, Icon, Stack } from '@/components';
 import { MIME_TYPES } from '@/components/Dropzone/mine-types';
@@ -8,12 +9,11 @@ import {
   ImportDropzoneField,
   ImportDropzoneFieldProps,
 } from '@/containers/Import/ImportDropzoneFile';
-import {
-  useGetPresignedUrlAttachment,
-  useUploadAttachments,
-} from '@/hooks/query/attachments';
+import { useUploadAttachments } from '@/hooks/query/attachments';
 import { useUncontrolled } from '@/hooks/useUncontrolled';
 import { formatBytes } from '@/utils/format-bytes';
+
+const MAX_ATTACHMENT_MB = 25;
 
 export interface AttachmentFile {
   originName: string;
@@ -31,6 +31,7 @@ interface UploadAttachmentsPopoverContentProps {
   value?: AttachmentFile[];
   onChange?: (value: AttachmentFile[]) => void;
   onUploadedChange?: (value: AttachmentFile[]) => void;
+  onView?: (file: AttachmentFile) => void;
   dropzoneFieldProps?: ImportDropzoneFieldProps;
 }
 
@@ -43,8 +44,12 @@ export function UploadAttachmentsPopoverContent({
   value,
   onChange,
   onUploadedChange,
+  onView,
   dropzoneFieldProps,
 }: UploadAttachmentsPopoverContentProps) {
+  const [preview, setPreview] = useState<AttachmentFile>();
+  const [uploadError, setUploadError] = useState('');
+  const uploadId = useRef(0);
   // Controlled/uncontrolled value state.
   const [localFiles, handleFilesChange] = useUncontrolled<AttachmentFile[]>({
     finalValue: [],
@@ -52,59 +57,34 @@ export function UploadAttachmentsPopoverContent({
     value,
     onChange: onChange,
   });
-  // Stops loading of the given attachment key and updates it to new key,
-  // that came from the server-side after uploading is done.
-  const stopLoadingAttachment = (
-    files: AttachmentFile[],
-    internalKey: string,
-    newKey: string,
-  ) => {
-    return files.map((localFile) => {
-      if (localFile.key === internalKey) {
-        return {
-          ...localFile,
-          key: newKey,
-          loading: false,
-        };
-      }
-      return localFile;
-    });
+  // Uploads may finish out of order; always apply results to the latest list and callbacks.
+  const filesRef = useRef(localFiles);
+  filesRef.current = localFiles;
+  const callbacksRef = useRef({ handleFilesChange, onUploadedChange });
+  callbacksRef.current = { handleFilesChange, onUploadedChange };
+  const changeFiles = (files: AttachmentFile[], uploaded = false) => {
+    filesRef.current = files;
+    callbacksRef.current.handleFilesChange(files);
+    if (uploaded) callbacksRef.current.onUploadedChange?.(files);
   };
-  // Uploads the attachments.
-  const { mutateAsync: uploadAttachments } = useUploadAttachments({
-    onSuccess: (data, variables) => {
-      const internalKey =
-        variables instanceof FormData
-          ? String(variables.get('internalKey') ?? '')
-          : '';
-      const newLocalFiles = stopLoadingAttachment(
-        localFiles,
-        internalKey,
-        data.key,
-      );
-      handleFilesChange(newLocalFiles);
-      onUploadedChange?.(newLocalFiles);
-    },
-  });
+  const { mutateAsync: uploadAttachments } = useUploadAttachments();
   // Deletes the attachment of the given file key.
   const handleClick = (key: string) => () => {
-    const updatedFiles = localFiles.filter((file) => file.key !== key);
-    handleFilesChange(updatedFiles);
-    onUploadedChange?.(updatedFiles);
+    changeFiles(
+      filesRef.current.filter((file) => file.key !== key),
+      true,
+    );
   };
 
   // Handle change dropzone.
-  const handleChangeDropzone = (file: File | null) => {
-    if (!file) {
-      return;
-    }
+  const uploadFile = async (file: File) => {
     const formData = new FormData();
-    const key = Date.now().toString();
+    const key = `upload-${Date.now()}-${++uploadId.current}`;
 
     formData.append('file', file);
     formData.append('internalKey', key);
 
-    handleFilesChange([
+    changeFiles([
       {
         originName: file.name,
         size: file.size,
@@ -112,9 +92,25 @@ export function UploadAttachmentsPopoverContent({
         key,
         loading: true,
       },
-      ...localFiles,
+      ...filesRef.current,
     ]);
-    uploadAttachments(formData);
+    try {
+      const data = await uploadAttachments(formData);
+      changeFiles(
+        filesRef.current.map((localFile) =>
+          localFile.key === key
+            ? { ...localFile, key: data.key, loading: false }
+            : localFile,
+        ),
+        true,
+      );
+    } catch {
+      changeFiles(
+        filesRef.current.filter((localFile) => localFile.key !== key),
+      );
+      const message = `${file.name} could not be uploaded. Choose the file again to retry.`;
+      setUploadError((previous) => [previous, message].filter(Boolean).join(' '));
+    }
   };
 
   return (
@@ -128,8 +124,13 @@ export function UploadAttachmentsPopoverContent({
             title={''}
             subtitle={'Drag and drop file here or choose file'}
             classNames={{ root: styles.dropzoneRoot }}
-            onChange={handleChangeDropzone}
             dropzoneProps={{
+              multiple: true,
+              onDrop: (files) => {
+                setUploadError('');
+                return Promise.all(files.map(uploadFile));
+              },
+              maxSize: MAX_ATTACHMENT_MB * 1_000_000,
               accept: [
                 MIME_TYPES.doc,
                 MIME_TYPES.docx,
@@ -141,8 +142,13 @@ export function UploadAttachmentsPopoverContent({
             {...dropzoneFieldProps}
           />
           <Group className={styles.hintText}>
-            <Box>Maximum: 25MB</Box>
+            <Box>Maximum: {MAX_ATTACHMENT_MB} MB per file</Box>
           </Group>
+          {uploadError && (
+            <Callout intent="danger" role="alert">
+              {uploadError}
+            </Callout>
+          )}
         </Stack>
 
         {!isEmpty(localFiles) && (
@@ -183,7 +189,14 @@ export function UploadAttachmentsPopoverContent({
 
                 {!localFile.loading && (
                   <Group spacing={2}>
-                    <ViewButton fileKey={localFile.key} />
+                    <Button
+                      small
+                      minimal
+                      onClick={() => (onView || setPreview)(localFile)}
+                      intent={Intent.PRIMARY}
+                    >
+                      View
+                    </Button>
                     <Button
                       small
                       minimal
@@ -199,33 +212,13 @@ export function UploadAttachmentsPopoverContent({
           </Stack>
         )}
       </div>
+      {preview && (
+        <AttachmentPreviewDialog
+          key={preview.key}
+          file={preview}
+          onClose={() => setPreview(undefined)}
+        />
+      )}
     </div>
   );
 }
-
-const ViewButton = ({ fileKey }: { fileKey: string }) => {
-  const [isLoading, setLoading] = useState<boolean>(false);
-  const { mutateAsync: getAttachmentPresignedUrl } =
-    useGetPresignedUrlAttachment();
-
-  const handleViewBtnClick = (key: string) => () => {
-    setLoading(true);
-
-    getAttachmentPresignedUrl(key).then((data) => {
-      window.open(data.presignedUrl);
-      setLoading(false);
-    });
-  };
-
-  return (
-    <Button
-      small
-      minimal
-      onClick={handleViewBtnClick(fileKey)}
-      disabled={isLoading}
-      intent={Intent.PRIMARY}
-    >
-      View
-    </Button>
-  );
-};
