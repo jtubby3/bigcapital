@@ -17,6 +17,7 @@ COPY --chown=node:node ./packages/webapp ./packages/webapp
 
 # Deployment-specific labels come from public/environment.js at runtime.
 RUN pnpm run build:webapp --skip-nx-cache && \
+    node packages/webapp/scripts/check-price-history-bundle.cjs && \
     test -s packages/webapp/dist/index.html && \
     test -s packages/webapp/dist/environment.js
 

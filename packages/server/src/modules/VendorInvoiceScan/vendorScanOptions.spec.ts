@@ -41,9 +41,11 @@ describe('vendor scan item options SQL', () => {
         expect(generated.sql).toContain('`COST_PRICE` as `COST`');
         expect(generated.sql).toContain('`SELL_PRICE` as `SELL_PRICE`');
         expect(generated.sql).toContain('`PURCHASABLE` = ?');
+        expect(generated.sql).toContain('`ACTIVE` = ?');
         expect(generated.sql).toContain('`NAME` like ?');
         expect(generated.sql).toContain('or `CODE` like ?');
         expect(generated.bindings).toEqual([
+          true,
           true,
           'inventory',
           '%cup%',

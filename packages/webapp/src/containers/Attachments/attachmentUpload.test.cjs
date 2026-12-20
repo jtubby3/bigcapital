@@ -7,7 +7,7 @@ const ts = require('typescript');
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
 
-let chooseFile;
+let dropzone;
 let upload;
 const Container = ({ children }) => React.createElement('div', null, children);
 function load(file) {
@@ -19,11 +19,12 @@ function load(file) {
   }).outputText;
   const result = { exports: {} };
   const injectedRequire = (id) => {
-    if (id.endsWith('.scss')) return {};
+    if (id.endsWith('.scss') || id.endsWith('.css')) return {};
     if (id === '@/components') return { Box: Container, Group: Container, Stack: Container, Icon: () => null };
     if (id === '@/components/Dropzone/mine-types') return { MIME_TYPES: {} };
-    if (id === '@/containers/Import/ImportDropzoneFile') return {
-      ImportDropzoneField: (props) => { chooseFile = props.onChange; return null; },
+    if (id === '@/containers/Import/ImportDropzoneFile') return load(path.resolve(__dirname, '../Import/ImportDropzoneFile.tsx'));
+    if (id === '@/components/Dropzone') return {
+      Dropzone: (props) => { dropzone = props; return null; },
     };
     if (id === '@/hooks/query/attachments') return { useUploadAttachments: () => ({ mutateAsync: (form) => upload(form) }) };
     if (id === '@/hooks/useUncontrolled') return load(path.resolve(__dirname, '../../hooks/useUncontrolled.ts'));
@@ -49,24 +50,25 @@ renderToStaticMarkup(React.createElement(UploadAttachmentsPopoverContent, {
 }));
 
 (async () => {
-  const first = chooseFile(file('first.pdf'));
-  const second = chooseFile(file('second.pdf'));
+  assert.equal(dropzone.maxSize, 25_000_000, 'Accept the advertised 25 MB per attachment');
+  const batch = dropzone.onDrop([file('first.pdf'), file('second.pdf')]);
+  assert.equal(mutations.length, 2, 'Every accepted file in one selection must upload');
   assert.equal(changes.at(-1).filter((entry) => entry.loading).length, 2,
     'Starting another upload retains the first pending file');
   mutations[1].resolve({ key: 'second-persisted' });
-  await second;
+  await Promise.resolve();
   mutations[0].resolve({ key: 'first-persisted' });
-  await first;
+  await batch;
   assert.deepEqual(changes.at(-1).map((entry) => entry.key),
     ['second-persisted', 'first-persisted', 'saved-document'],
     'Out-of-order uploads retain every persisted attachment');
-  const failed = chooseFile(file('failed.pdf'));
+  const failed = dropzone.onDrop([file('failed.pdf')]);
   mutations[2].reject(new Error('Upload unavailable'));
   await failed;
   assert.deepEqual(changes.at(-1).map((entry) => entry.key),
     ['second-persisted', 'first-persisted', 'saved-document'],
     'Rejected upload removes only its placeholder and resolves without an unhandled rejection');
-  const retry = chooseFile(file('failed.pdf'));
+  const retry = dropzone.onDrop([file('failed.pdf')]);
   mutations[3].resolve({ key: 'retry-persisted' });
   await retry;
   assert.equal(changes.at(-1)[0].key, 'retry-persisted', 'Failed files can be chosen again');

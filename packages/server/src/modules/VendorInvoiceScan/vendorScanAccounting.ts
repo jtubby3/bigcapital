@@ -1,5 +1,5 @@
 import type { BillEntryDto } from '../Bills/dtos/Bill.dto';
-import type { Review } from './vendorScanTypes';
+import type { LineConfidence, Review, ReviewLine } from './vendorScanTypes';
 
 // Fixed-point math for invoice amounts and the bill's quantity/rate precision.
 function scaled(value: string, places: number): bigint | null {
@@ -17,7 +17,8 @@ const isoDate = (value: string) =>
 export function reconcileInvoice(review: Review) {
   const issues: string[] = [];
   const entries: BillEntryDto[] = [];
-  const shipping = scaled(review.shipping, 2);
+  // Older drafts may predate normalization of an empty delivery field.
+  const shipping = scaled(review.shipping === '' ? '0' : review.shipping, 2);
   const tax = scaled(review.tax, 2);
   const discount = scaled(review.discount, 2);
   const total = scaled(review.total, 2);
@@ -86,4 +87,46 @@ export function reconcileInvoice(review: Review) {
     });
   }
   return { issues, entries, total: Number(total) / 100 };
+}
+
+export function verifiedMatchIndexes(review: Review, suggestions: Review['lines']): number[] {
+  if (!review.vendorId) return [];
+  return review.lines.flatMap((line, index) => {
+    const match = suggestions[index];
+    if (line.removed || line.confirmed || !line.fileId || !line.page ||
+      !line.code || !line.itemId || !line.pack || !line.billingUnit ||
+      !line.description || /\b(?:sub for|substitut\w*|replacement for)\b/i.test(line.description) ||
+      line.attention || match?.attention || match?.itemId !== line.itemId ||
+      !scaled(line.unitPrice, 5) || !scaled(line.amount, 2) ||
+      !scaled(line.casesPerUnit, 8) ||
+      scaled(line.casesPerUnit, 8) !== scaled(match.casesPerUnit, 8)) return [];
+
+    // The bill calculator emits an entry only when the quantity, amount and
+    // converted case cost reconcile. Exclude the separate delivery entry.
+    const { entries } = reconcileInvoice({ ...review, lines: [line], shipping: '0' });
+    return entries.length === 1 ? [index] : [];
+  });
+}
+
+// Diagnostic only. Each check is worth one fifth of the displayed score.
+// A score never writes to the review or authorizes a confirmation.
+export function lineConfidence(
+  review: Review, line: ReviewLine, match: ReviewLine, packagingMatches: boolean,
+): LineConfidence | null {
+  if (line.removed || !review.vendorId || !line.itemId || !line.code ||
+    match?.itemId !== line.itemId || match.code !== line.code) return null;
+
+  const quantity = scaled(line.shipped, 3);
+  const price = scaled(line.unitPrice, 5);
+  const total = scaled(line.amount, 2);
+  const amounts = !!quantity && !!price && !!total && rounded(quantity * price, 1000000n) === total;
+  const packaging = !!(line.billingUnit && line.pack && packagingMatches);
+  const factor = scaled(line.casesPerUnit, 8);
+  const conversion = packaging && !!factor && factor === scaled(match.casesPerUnit, 8) &&
+    (!amounts || reconcileInvoice({ ...review, lines: [line], shipping: '0' }).entries.length === 1);
+  const scan = !!(line.fileId && line.page && line.description) && !line.attention &&
+    !/\b(?:sub for|substitut\w*|replacement for)\b/i.test(line.description);
+  const checks = { product: true, packaging, conversion, amounts, scan };
+  const passed = Object.values(checks).filter(Boolean).length;
+  return { ...checks, percent: Math.round(100 * passed / Object.keys(checks).length) };
 }

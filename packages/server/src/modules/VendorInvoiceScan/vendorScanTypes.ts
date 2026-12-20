@@ -48,6 +48,15 @@ export type VendorScanProgress =
     }
   | { stage: 'matching' };
 
+export interface LineConfidence {
+  percent: number;
+  product: boolean;
+  packaging: boolean;
+  conversion: boolean;
+  amounts: boolean;
+  scan: boolean;
+}
+
 export interface Scan {
   id: number;
   status: 'queued' | 'processing' | 'review' | 'failed' | 'posted' | 'cancelled';
@@ -57,6 +66,9 @@ export interface Scan {
   error: string | null;
   files: { id: number; name: string; pageCount: number }[];
   review: Review;
+  rememberedLineIndexes?: number[];
+  verifiedLineIndexes?: number[];
+  lineConfidence?: (LineConfidence | null)[];
   progress?: VendorScanProgress;
 }
 

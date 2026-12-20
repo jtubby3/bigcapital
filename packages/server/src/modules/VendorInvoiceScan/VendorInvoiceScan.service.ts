@@ -27,7 +27,7 @@ import { SettingsStore } from '../Settings/SettingsStore';
 import { parseVendorInvoice, pjpMatches } from './vendorInvoiceParser';
 import { OptionKind, Review, Scan, ScanFileInput, VendorScanProgress } from './vendorScanTypes';
 import { emptyReview, normalizeReview } from './vendorScanReview';
-import { reconcileInvoice } from './vendorScanAccounting';
+import { lineConfidence, reconcileInvoice, verifiedMatchIndexes } from './vendorScanAccounting';
 import { descriptionWords, rankItemSuggestions } from './vendorScanSuggestions';
 
 export const VENDOR_SCAN_QUEUE = 'vendor-invoice-scan';
@@ -86,10 +86,40 @@ export class VendorInvoiceScanService {
   private async view(row: any): Promise<Scan> {
     const { id, name, status, version, billId, error } = row;
     const progress = status === 'processing' ? await this.scanProgress(id, version) : undefined;
+    const review = this.review(row);
+    let verifiedLineIndexesForReview: number[] | undefined;
+    const rememberedLineIndexes: number[] = [];
+    let confidence: Scan['lineConfidence'];
+    if (status === 'review' && review.vendorId &&
+      review.lines.some(line => !line.removed && line.itemId)) {
+      // Re-resolve against current vendor links on copies. Never write inferred
+      // confirmations or case conversions back into a saved review.
+      const lines = review.lines.map(line => ({
+        ...line, itemId: null, casesPerUnit: '',
+      }));
+      const sql = this.db();
+      const items = await sql('items').where({ type: 'inventory', purchasable: true, active: true })
+        .select('id', 'name', 'code');
+      const { matchingPacks: packs, linked } = await this.suggest({ ...review, lines }, sql, items);
+      // A catalog suggestion alone does not establish a saved vendor link.
+      for (const index of linked) {
+        const source = review.lines[index];
+        if (source.itemId === lines[index].itemId && source.casesPerUnit === lines[index].casesPerUnit) {
+          rememberedLineIndexes.push(index);
+        }
+      }
+      confidence = review.lines.map((line, index) =>
+        lineConfidence(review, line, lines[index], packs.has(index)),
+      );
+      verifiedLineIndexesForReview = verifiedMatchIndexes(review, lines);
+    }
     return {
       id, name, status, version, billId, error,
       ...(progress && { progress }),
-      review: this.review(row),
+      rememberedLineIndexes,
+      verifiedLineIndexes: verifiedLineIndexesForReview,
+      lineConfidence: confidence,
+      review,
       files: await this.db()(FILES).where({ scanId: id }).select('id', 'name', 'pageCount').orderBy('id'),
     };
   }
@@ -242,7 +272,8 @@ export class VendorInvoiceScanService {
         await this.db()(FILES).where({ id: file.id }).update({ pageCount: result.length });
       }
       await reportProgress?.({ stage: 'matching' });
-      const parsed = parseVendorInvoice(pages);
+      const items = await this.scanItems(this.db());
+      const parsed = parseVendorInvoice(pages, items);
       if (parsed.blocked) {
         await this.db()(SCANS).where({ ...expected, status: 'processing' }).update({
           status: 'failed', version: version + 1,
@@ -274,7 +305,7 @@ export class VendorInvoiceScanService {
         review.currency ||= vendor.currencyCode;
         const organization = await this.tenancy.getTenantMetadata();
         if (review.currency === organization?.baseCurrency) review.exchangeRate = '1';
-        await this.suggest(review);
+        await this.suggest(review, this.db(), items);
       }
       await this.db()(SCANS).where({ ...expected, status: 'processing' }).update({
         status: 'review', version: version + 1, review: JSON.stringify(normalizeForStorage(review)),
@@ -292,13 +323,20 @@ export class VendorInvoiceScanService {
     return ['pjp', 'pennjerseypaper', 'pennjerseypaperco', 'pennjerseypapercompany'].includes(vendorNameKey(value));
   }
 
-  private async suggest(review: Review, sql: Knex = this.db()) {
+  private scanItems(sql: Knex) {
+    return sql('items').where({ type: 'inventory', purchasable: true, active: true })
+      .select('id', 'name', 'code', 'purchaseDescription');
+  }
+
+  private async suggest(review: Review, sql: Knex, catalog?: Pick<Item, 'id' | 'name' | 'code'>[]) {
     const vendor = await sql('contacts').where({ id: review.vendorId, contactService: 'vendor' }).first();
-    if (!vendor) return;
+    const matchingPacks = new Set<number>();
+    const linked = new Set<number>();
+    if (!vendor) return { matchingPacks, linked };
     const mappings = await sql(MATCHES).where({ vendorId: vendor.id })
       .whereIn('codeHash', review.lines.filter(line => line.code).map(line => hash(line.code)));
-    const items = await sql('items').where({ type: 'inventory', purchasable: true }).select('id', 'name', 'code');
-    for (const line of review.lines) {
+    const items = catalog ?? await this.scanItems(sql);
+    for (const [index, line] of review.lines.entries()) {
       if (line.removed || line.itemId || !line.code) continue;
       const match = mappings.find(mapping => mapping.code === line.code);
       const seed = this.isPjp(vendor.displayName) && Object.prototype.hasOwnProperty.call(pjpMatches, line.code) ? pjpMatches[line.code] : null;
@@ -313,6 +351,8 @@ export class VendorInvoiceScanService {
       if (match && (match.billingUnit !== line.billingUnit || match.pack !== line.pack)) {
         line.attention = 'The vendor billing unit or pack changed. Verify the case conversion.';
       } else if (match) {
+        linked.add(index);
+        matchingPacks.add(index);
         line.casesPerUnit ||= match.casesPerUnit;
       } else if (seed?.needsConversion) {
         line.attention = 'This item has a pending case conversion. Verify it before recording.';
@@ -320,10 +360,12 @@ export class VendorInvoiceScanService {
         normalized(seed.pack ?? '') !== normalized(line.pack))) {
         line.attention = 'The billed unit or pack differs from the saved vendor product. Verify the case conversion.';
       } else if (line.billingUnit === 'CS') {
+        matchingPacks.add(index);
         line.casesPerUnit ||= '1';
       }
       line.attention = [...new Set([extractionNote, line.attention].filter(Boolean))].join(' ') || undefined;
     }
+    return { matchingPacks, linked };
   }
 
   private checkVersion(row: { version: number }, expected: number) {
@@ -368,26 +410,41 @@ export class VendorInvoiceScanService {
           await this.suggest(review, trx);
         }
       }
-      const items = await trx('items').where({ type: 'inventory', purchasable: true })
+      const items = await trx('items').where({ type: 'inventory', purchasable: true, active: true })
         .whereIn('id', [...new Set(review.lines.filter(line => !line.removed).map(line => line.itemId).filter(Boolean))]).select('id', 'name');
       const toRemember = new Map<string, Review['lines'][number]>();
       for (const line of review.lines) {
         if (line.removed) continue;
         const item = items.find(item => item.id === line.itemId);
-        if (line.itemId && !item) throw new BadRequestException('Select an existing purchasable inventory item.');
+        if (line.itemId && !item) throw new BadRequestException('Select an active, purchasable inventory item.');
         if (item) line.itemName = item.name;
         if (!line.remember) continue;
         if (!review.vendorId || !line.code || !line.confirmed || !item || !line.billingUnit ||
           (line.casesPerUnit && (!/^\d{1,8}(?:\.\d{1,8})?$/.test(line.casesPerUnit) || !(Number(line.casesPerUnit) > 0)))) {
           throw new BadRequestException('To remember a match, confirm the vendor, product code, billing unit and item.');
         }
-        const earlier = toRemember.get(line.code);
-        if (earlier && (earlier.itemId !== line.itemId || earlier.pack !== line.pack ||
-          earlier.billingUnit !== line.billingUnit || earlier.casesPerUnit !== line.casesPerUnit)) {
-          throw new BadRequestException('Conflicting mappings for the same vendor code.');
-        }
         toRemember.set(line.code, line);
         line.remember = false;
+      }
+      // A conflicting sibling can be unchecked or previously saved. Validate
+      // the entire invoice before writing any vendor links.
+      for (const line of review.lines) {
+        if (line.removed || !line.itemId) continue;
+        const target = toRemember.get(line.code);
+        if (target && (target.itemId !== line.itemId || target.pack !== line.pack ||
+          target.billingUnit !== line.billingUnit || target.casesPerUnit !== line.casesPerUnit)) {
+          throw new BadRequestException(`Conflicting invoice lines for vendor code ${line.code}. Review the item, pack and conversion.`);
+        }
+      }
+      // New product-only links may have no conversion. Never clear a known one.
+      const missingFactors = [...toRemember.values()].filter(line => !line.casesPerUnit);
+      if (missingFactors.length) {
+        const existing = await trx(MATCHES).where({ vendorId: review.vendorId })
+          .whereIn('codeHash', missingFactors.map(line => hash(line.code))).forUpdate();
+        const protectedLink = existing.find(link => link.casesPerUnit);
+        if (protectedLink) {
+          throw new ConflictException(`Vendor code ${protectedLink.code} already has a case conversion. Enter the conversion or uncheck Remember for this line.`);
+        }
       }
       for (const line of toRemember.values()) {
         await trx(MATCHES).insert({
@@ -417,7 +474,7 @@ export class VendorInvoiceScanService {
     const term = typeof search === 'string' ? search.trim().slice(0, 100) : '';
     const query = sql(table).orderBy(label).orderBy('id').limit(50).offset(offset).select('id', { name: label });
     if (kind === 'item' || kind === 'charge') {
-      query.where({ purchasable: true }).select({ description: 'purchaseDescription' }, 'code', { cost: 'costPrice', sellPrice: 'sellPrice' });
+      query.where({ purchasable: true, active: true }).select({ description: 'purchaseDescription' }, 'code', { cost: 'costPrice', sellPrice: 'sellPrice' });
       if (kind === 'item') query.where({ type: 'inventory' });
       else query.whereNot({ type: 'inventory' }).whereNotNull('costAccountId');
       if (term) query.where(builder => builder.whereILike(label, `%${term}%`).orWhereILike('code', `%${term}%`).orWhereILike('purchaseDescription', `%${term}%`));
@@ -512,12 +569,12 @@ export class VendorInvoiceScanService {
       }
     }
     const ids = [...new Set(reconciled.entries.map(entry => entry.itemId))].sort((a, b) => a - b);
-    const itemQuery = sql<Item>('items').whereIn('id', ids).orderBy('id');
+    const itemQuery = sql<Item>('items').where({ active: true }).whereIn('id', ids).orderBy('id');
     const items = await (lock ? itemQuery.forUpdate() : itemQuery);
     const shippingId = Number(review.shipping) > 0 ? review.shippingItemId : null;
     for (const line of review.lines) {
       if (!line.removed && line.itemId && !items.some(item => item.id === line.itemId && item.type === 'inventory' && item.purchasable)) {
-        issues.push('One or more inventory items are missing, invalid, or no longer purchasable.');
+        issues.push('One or more inventory items are missing, inactive, or no longer purchasable.');
         break;
       }
     }

@@ -179,7 +179,52 @@ interface Column {
   right: number;
 }
 
-function readTable(page: ScanPage, pjp: boolean): VendorInvoiceLine[] {
+// The printed form can split a word at any letter. Keep ambiguous breaks as spaces.
+const productWords = new Set([
+  'ANTIBACTERIAL', 'BLACK', 'BROWN', 'CLEAR', 'COMPARTMENT', 'CONTAINER', 'CUTLERY',
+  'DEODORIZER', 'DISPOSABLE', 'ESSENTIALS', 'FOODSERVICE', 'GAUGE', 'HEAVY',
+  'KLEENLINE', 'LAMINATED', 'MANGO', 'MEDIUM', 'NAPKIN', 'PACK', 'PLASTIC',
+  'POLYPROPYLENE', 'RINSE', 'ROUND', 'SANITIZER', 'SMART', 'SOUFFLE', 'SQUAT',
+  'TRANSLUCENT', 'UNLAMINATED', 'URINAL', 'WEIGHT', 'WHITE',
+]);
+
+function joinsDescriptionBreak(
+  previous: RecognizedLine, current: RecognizedLine, words: ReadonlySet<string>, rightEdge?: number,
+) {
+  const gap = centerY(current) - centerY(previous);
+  if (gap <= 0 || gap > .02 || sameRow(previous, current) ||
+    Math.abs(current.x - previous.x) > .012) return false;
+
+  const left = previous.text;
+  const right = current.text;
+  const prefix = left.match(/[a-z]+$/i)?.[0];
+  const suffix = right.match(/^[a-z]+/i)?.[0];
+  if (prefix && suffix) {
+    const joined = (prefix + suffix).toUpperCase();
+    if (productWords.has(joined)) return true;
+    if (words.has(joined) && !/\d[a-z]+$/i.test(left) && !/^[a-z]+\d/i.test(right)) return true;
+
+    // A PJP line can fill its column with just one final letter left over.
+    // Keep standalone sizes and grades, and never infer this from a short line.
+    if (rightEdge && Math.abs(previous.x + previous.width - rightEdge) <= .016 &&
+      previous.width >= .15 && /^[A-Z]{4,}$/.test(prefix) && /^[A-Z]$/.test(right) &&
+      !/^(SIZE|TYPE|GRADE|STYLE|CLASS|MODEL|SERIES|PART|FORM|OPTION|ZONE|COLOR)$/.test(prefix) &&
+      !/^[ASMLX]$/.test(right) && !productWords.has(prefix) && !words.has(prefix)) return true;
+  }
+
+  // Preserve separate counts. Only join numeric fragments with dimension or unit evidence.
+  return (/\d[xX]$/.test(left) && /^\d/.test(right)) ||
+    (/\d[xX]\d+\.\d*$/.test(left) && /^\d+[xX]\d/.test(right)) ||
+    (/\d$/.test(left) && /^\/(?:BX|CS|PK|EA)\b/i.test(right));
+}
+
+function descriptionText(cells: RecognizedLine[], words: ReadonlySet<string>, rightEdge?: number) {
+  return cells.map((cell, index) =>
+    (index && !joinsDescriptionBreak(cells[index - 1], cell, words, rightEdge) ? ' ' : '') + cell.text,
+  ).join('');
+}
+
+function readTable(page: ScanPage, pjp: boolean, words: ReadonlySet<string>): VendorInvoiceLine[] {
   const lines = [...page.lines].sort((a, b) => a.y - b.y || a.x - b.x);
   const headings = lines.find((line) =>
     /^(?:description|item description|product description)$/i.test(line.text),
@@ -325,9 +370,28 @@ function readTable(page: ScanPage, pjp: boolean): VendorInvoiceLine[] {
       centerY(cell) >= centerY(anchor) - .009 &&
       (sameRow(anchor, cell) || !next || centerY(cell) < centerY(next) - .006),
     );
-    const description = continuations
-      .filter((cell) => columnOf(cell) === 'description')
-      .map((cell) => cell.text).join(' ');
+    const visualDescription = continuations.filter((cell) => columnOf(cell) === 'description');
+    const descriptionColumn = cols.find((column) => column.name === 'description');
+    const printedDescription = (page.textLines ?? []).filter((cell) =>
+      columnOf(cell) === 'description' && cell.x + cell.width <= descriptionColumn.right + .008 &&
+      centerY(cell) >= centerY(anchor) - .009 &&
+      (!firstFooter || cell.y < firstFooter.y - .007) &&
+      (sameRow(anchor, cell) || !next || centerY(cell) < centerY(next) - .006),
+    ).sort((a, b) => a.y - b.y || a.x - b.x);
+    const completePrintedDescription = printedDescription.some((cell) => sameRow(anchor, cell)) &&
+      visualDescription.every((visual) => {
+        const printed = printedDescription.filter((cell) => sameRow(visual, cell));
+        const right = Math.max(...printed.map((cell) => cell.x + cell.width));
+        const coversWidth = right >= Math.min(visual.x + visual.width, descriptionColumn.right) - .012;
+        const visualBleedsIntoPack = visual.x + visual.width > descriptionColumn.right + .008;
+        return coversWidth && (visualBleedsIntoPack ||
+          printed.map((cell) => cell.text).join('').replace(/\s/g, '').length >=
+          visual.text.replace(/\s/g, '').length);
+      });
+    const rightEdge = pjp ? descriptionColumn.right : undefined;
+    const visualText = descriptionText(visualDescription, words, rightEdge);
+    const description = completePrintedDescription ? descriptionText(printedDescription, words, rightEdge) : visualText;
+    if (completePrintedDescription && description !== visualText) usedTextLayer = true;
     let code = field('code', (value) => vendorCode.test(value) ? value : '', true);
     const codeCells = continuations.filter((cell) => columnOf(cell) === 'code');
     if (pjp && (/[A-Z]/i.test(code) || code.length < 6) && codeCells.length > 1 &&
@@ -412,7 +476,10 @@ function makeColumns(
   }));
 }
 
-export function parseVendorInvoice(input: ScanPage[]): ParsedVendorInvoice {
+export function parseVendorInvoice(
+  input: ScanPage[],
+  catalog: ReadonlyArray<{ name: string; purchaseDescription?: string | null }> = [],
+): ParsedVendorInvoice {
   const pages = input.map((page) => ({
     ...page,
     lines: normalizeLines(page.lines),
@@ -449,7 +516,22 @@ export function parseVendorInvoice(input: ScanPage[]): ParsedVendorInvoice {
     return candidates.length === 1 ? candidates[0] : '';
   }
 
-  const lines = pages.flatMap((page) => readTable(page, pjp));
+  // Keep evidence local to this invoice and tenant. A token at the end of a
+  // printed line might itself be a fragment, so use interior words as evidence.
+  const words = new Set<string>();
+  function indexWords(text: string) {
+    for (const token of text.match(/\b[a-z]{5,}\b/gi) ?? []) words.add(token.toUpperCase());
+  }
+  for (const item of catalog) {
+    indexWords(item.name || '');
+    indexWords(item.purchaseDescription || '');
+  }
+  for (const page of pages) {
+    for (const cell of [...page.lines, ...(page.textLines ?? [])]) {
+      indexWords(cell.text.replace(/^\S+|\S+$/g, ''));
+    }
+  }
+  const lines = pages.flatMap((page) => readTable(page, pjp, words));
   if (!lines.length) warnings.push('No product rows could be read. Add them from the original invoice.');
   if (lines.some((line) => line.attention)) warnings.push('Some product values need review.');
   const total = amount(/^(?:invoice total|grand total|total due|amount due|balance due|total)(?:\s*:\s*|\s+(?=\$?\d)|$)/i, 'invoice total');

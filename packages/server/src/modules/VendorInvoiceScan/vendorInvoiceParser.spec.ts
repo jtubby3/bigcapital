@@ -147,6 +147,129 @@ describe('vendor invoice extraction', () => {
     });
   });
 
+  it('recovers complete wrapped descriptions from valid PDF text without pack-column bleed', () => {
+    const page = invoice();
+    const description = page.lines.find(line => line.text === 'Cups')!;
+    description.text = 'LID SOUFFLE 20z PET CLEA 2500';
+    description.width = .23;
+    const scan = parseVendorInvoice([{
+      ...page,
+      textLines: [
+        cell('LID SOUFFLE 2oz PET CLEA', .20, .48, .18),
+        cell('R', .20, .492, .01), cell('2500', .40, .48),
+        cell('Other product continued', .20, .52, .18),
+        cell('on next line', .20, .532, .12),
+      ],
+    }]);
+    expect(scan.lines).toHaveLength(2);
+    expect(scan.lines[0]).toMatchObject({
+      description: 'LID SOUFFLE 2oz PET CLEAR',
+      shipped: '2', unitPrice: '63.40', amount: '126.80',
+    });
+    expect(scan.lines[0].description).not.toContain('2500');
+    expect(scan.lines[1].description).toBe('Other product continued on next line');
+    expect(scan.lines[0].attention).toMatch(/PDF text.*original/i);
+  });
+
+  it('keeps the full OCR description when the PDF text layer is incomplete', () => {
+    const page = invoice();
+    page.lines.push(cell('full continuation', .20, .492, .13));
+    const scan = parseVendorInvoice([{
+      ...page, textLines: [cell('Partial PDF text', .20, .48, .12)],
+    }]);
+    expect(scan.lines[0].description).toBe('Cups full continuation');
+  });
+
+  it('does not replace a full OCR phrase with partial text on the same printed line', () => {
+    const page = invoice();
+    const description = page.lines.find(line => line.text === 'Cups')!;
+    description.text = 'CUP COLD 9oz TRANSLUCENT PS CONEX';
+    description.width = .18;
+    for (const width of [.03, .18]) {
+      const scan = parseVendorInvoice([{
+        ...page, textLines: [cell('CUP', .20, .48, width)],
+      }]);
+      expect(scan.lines[0].description).toBe(description.text);
+    }
+  });
+
+  it.each([
+    ['VB URINAL SCREEN MANG', 'O 30 DAYS DEODORIZER', 'VB URINAL SCREEN MANGO 30 DAYS DEODORIZER'],
+    ['PLATE 3-COMPAR', 'TMENT UNLAMINATED', 'PLATE 3-COMPARTMENT UNLAMINATED'],
+    ['Cold cup translu', 'cent PS CONEX', 'Cold cup translucent PS CONEX'],
+    ['LINER 8x8x', '3 3-COMP WHITE', 'LINER 8x8x3 3-COMP WHITE'],
+    ['BAG 13x6.7', '5x17 80LB', 'BAG 13x6.75x17 80LB'],
+    ['DEODORIZER 10', '/BX', 'DEODORIZER 10/BX'],
+    ['2oz', 'PP CLEAR', '2oz PP CLEAR'],
+    ['RED MARKET', 'PRO', 'RED MARKET PRO'],
+    ['LOTION', 'CLEAN & SOFT', 'LOTION CLEAN & SOFT'],
+    ['BOX 12', '24 COUNT', 'BOX 12 24 COUNT'],
+    ['PAPER', 'TOWEL', 'PAPER TOWEL'],
+  ])('reconstructs OCR description breaks between %s and %s', (first, second, expected) => {
+    const page = invoice();
+    page.lines.find(line => line.text === 'Cups')!.text = first;
+    page.lines.push(cell(second, .20, .492));
+    const scan = parseVendorInvoice([page]);
+    expect(scan.lines[0].description).toBe(expected);
+    expect(scan.lines[1].description).toBe('Other product');
+  });
+
+  it('joins both breaks in a three-line description, leaving a separate substitution note intact', () => {
+    const page = invoice();
+    page.lines.find(line => line.text === 'Cups')!.text = 'CUTLERY HE';
+    page.lines.push(cell('AVY WEIGHT WHITE SM', .20, .49), cell('ART', .20, .50),
+      cell('*This item is a sub for 112407', .16, .51));
+    expect(parseVendorInvoice([page]).lines[0].description)
+      .toBe('CUTLERY HEAVY WEIGHT WHITE SMART *This item is a sub for 112407');
+  });
+
+  it('does not rewrite same-line fragments or unaligned notes', () => {
+    const page = invoice();
+    page.lines.find(line => line.text === 'Cups')!.text = 'CLEA';
+    page.lines.push(cell('R', .28, .48), cell('OUN', .20, .492), cell('D', .16, .503));
+    expect(parseVendorInvoice([page]).lines[0].description).toBe('CLEA R OUN D');
+  });
+
+  it.each([
+    ['LINER ECOFRES', 'H', 'LINER ECOFRESH'],
+    ['CUP SIZE', 'L', 'CUP SIZE L'],
+    ['PLASTIC TYPE', 'R', 'PLASTIC TYPE R'],
+    ['WIPES GRADE', 'A', 'WIPES GRADE A'],
+    ['SOUP SPOON', 'PP', 'SOUP SPOON PP'],
+  ])('handles a final fragment at the column edge of %s', (first, second, expected) => {
+    const page = invoice();
+    Object.assign(page.lines.find(line => line.text === 'Cups')!, { text: first, width: .178 });
+    page.lines.push(cell(second, .20, .492, .01));
+    expect(parseVendorInvoice([page]).lines[0].description).toBe(expected);
+  });
+
+  it('leaves a short line and lone letter alone away from the edge', () => {
+    const page = invoice();
+    page.lines.push(cell('R', .20, .492, .01));
+    expect(parseVendorInvoice([page]).lines[0].description).toBe('Cups R');
+  });
+
+  it('uses intact words on another page and in the catalog, confined to this scan', () => {
+    const page = invoice();
+    page.lines.find(line => line.text === 'Cups')!.text = 'TOWEL MICROF';
+    page.lines.push(cell('IBER AQUA', .20, .492), cell('GUARD', .20, .502));
+    const other = invoice();
+    other.page = 2;
+    other.lines.find(line => line.text === 'Cups')!.text = 'Cloth Microfiber blue';
+    const catalog = [{ name: 'Wipes', purchaseDescription: 'AquaGuard 10 CS' }];
+    expect(parseVendorInvoice([page, other], catalog).lines[0].description)
+      .toBe('TOWEL MICROFIBER AQUAGUARD');
+    expect(parseVendorInvoice([page]).lines[0].description).toBe('TOWEL MICROF IBER AQUA GUARD');
+  });
+
+  it('uses product names without joining real words or same-line tokens', () => {
+    const page = invoice();
+    page.lines.find(line => line.text === 'Cups')!.text = 'PREMIUM THER';
+    page.lines.push(cell('MOFLEX PAPER TOWEL', .20, .492));
+    expect(parseVendorInvoice([page], [{ name: 'Thermoflex Papertowel' }]).lines[0].description)
+      .toBe('PREMIUM THERMOFLEX PAPER TOWEL');
+  });
+
   it('keeps long descriptions and wrapped packs inside their product boundary', () => {
     const page = invoice();
     page.lines = page.lines.filter(line => line.y !== .52);

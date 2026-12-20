@@ -4,16 +4,22 @@ import {
   Button,
   ButtonGroup,
   Callout,
+  Dialog,
+  DialogBody,
+  DialogFooter,
+  Tag,
   FormGroup,
   InputGroup,
   TextArea,
 } from '@blueprintjs/core';
+import { isEqual } from 'lodash';
 import { Prompt } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { VendorScanOptionPicker, Picker } from './VendorScanOptionPicker';
 import { VendorScanSource, PageSelection } from './VendorScanSource';
 import {
   ItemSuggestion,
+  LineConfidence,
   Option,
   PurchasePreview,
   Review,
@@ -22,6 +28,8 @@ import {
   scanError,
   useVendorScanApi,
 } from './useVendorInvoiceScans';
+import { bulkMatches, currentRememberedIndexes } from './bulkMatches';
+import { adjustShipping } from './invoiceTotals';
 import styles from './VendorInvoiceScans.module.scss';
 
 const makeLine = (): ScanLine => ({
@@ -87,9 +95,12 @@ function SelectField({
 }) {
   return (
     <div className={styles.field}>
-      <span className={styles.fieldLabel}>{label}</span>
+      <span className={styles.fieldLabel}>
+        {label.charAt(0).toUpperCase() + label.slice(1)}
+      </span>
       <Button
         alignText="left"
+        rightIcon="caret-down"
         onClick={onClick}
         fill
         aria-label={value ? `Change ${label}: ${value}` : `Choose ${label}`}
@@ -106,17 +117,22 @@ function Check({
   onChange,
   disabled,
   describedBy,
+  mixed = false,
 }: {
   children: ReactNode;
   checked: boolean;
   onChange: (checked: boolean) => void;
   disabled?: boolean;
   describedBy?: string;
+  mixed?: boolean;
 }) {
   return (
     <label className={styles.check}>
       <input
         type="checkbox"
+        ref={(input) => {
+          if (input) input.indeterminate = mixed;
+        }}
         checked={checked}
         onChange={(event) => onChange(event.target.checked)}
         disabled={disabled}
@@ -158,6 +174,42 @@ function caseValues(line: ScanLine) {
   };
 }
 
+const confidenceChecks = [
+  ['product', 'Vendor code matches the inventory item'],
+  ['packaging', 'Billing unit and pack match the saved product'],
+  ['conversion', 'Case conversion is verified'],
+  ['amounts', 'Quantity × price matches the line total'],
+  ['scan', 'Original scan has no warnings or substitutions'],
+] as const;
+
+function ConfidenceDetails({ score }: { score: LineConfidence }) {
+  return (
+    <details className={styles.confidenceDetails}>
+      <summary>
+        {score.percent}% confidence ·{' '}
+        {confidenceChecks.filter(([key]) => score[key]).length} of{' '}
+        {confidenceChecks.length} checks passed
+      </summary>
+      <ul>
+        {confidenceChecks.map(([key, label]) => (
+          <li key={key}>
+            <span
+              className={score[key] ? styles.confirmed : styles.needsReview}
+            >
+              {score[key] ? 'Passed' : 'Check'}
+            </span>
+            {label}
+          </li>
+        ))}
+      </ul>
+      <p>
+        Each check counts equally. The percentage shows how many passed. You
+        still decide which matches to confirm.
+      </p>
+    </details>
+  );
+}
+
 export function VendorScanReview({
   scan,
   onChange,
@@ -177,9 +229,13 @@ export function VendorScanReview({
   const [saved, setSaved] = useState(scan);
   const [review, setReview] = useState(scan.review);
   const [preview, setPreview] = useState<PurchasePreview>();
+  const [cancelVersion, setCancelVersion] = useState<number>();
+  const [saving, setSaving] = useState(false);
+  const previewHeading = useRef<HTMLHeadingElement>(null);
   const [picker, setPicker] = useState<Picker>();
   const [selection, setSelection] = useState<PageSelection>();
-  const [lineIndex, setLineIndex] = useState(0);
+  const [selectedIndex, setLineIndex] = useState(0);
+  const [reviewOnly, setReviewOnly] = useState(false);
   const [names, setNames] = useState<
     Partial<
       Record<
@@ -188,14 +244,77 @@ export function VendorScanReview({
       >
     >
   >({});
-  const dirty = review !== saved.review;
+  const [enteredTotal, setEnteredTotal] = useState<string>();
+  const beforeShipping =
+    enteredTotal ??
+    adjustShipping(saved.review.total, saved.review.shipping, 'exclude');
+  const amountsChanged =
+    enteredTotal !== undefined || review.shipping !== saved.review.shipping;
+  const billTotal = amountsChanged
+    ? beforeShipping === null
+      ? null
+      : adjustShipping(beforeShipping, review.shipping, 'include')
+    : review.total;
+  const invalidAmounts = billTotal === null || beforeShipping === null;
+  const dirty = review !== saved.review || enteredTotal !== undefined;
   const stale = scan.version !== saved.version;
   const stockHelpId = useId();
   const matchProgressId = useId();
+  const bulkHelpId = useId();
   const suggestionsId = useId();
   const lineEditor = useRef<HTMLDivElement>(null);
   const lineList = useRef<HTMLUListElement>(null);
+  // Verification belongs to the saved version. Editing any row replaces
+  // its object, so it cannot inherit eligibility from an earlier selection.
+  const scores = review.lines.map((entry, index) => {
+    const original = saved.review.lines[index];
+    if (entry.removed || !entry.item_id) return null;
+    if (
+      stale ||
+      !original ||
+      review.vendor_id !== saved.review.vendor_id ||
+      entry.item_id !== original.item_id ||
+      entry.code !== original.code ||
+      entry.description !== original.description ||
+      entry.billing_unit !== original.billing_unit ||
+      entry.pack !== original.pack ||
+      entry.cases_per_unit !== original.cases_per_unit ||
+      entry.shipped !== original.shipped ||
+      entry.unit_price !== original.unit_price ||
+      entry.amount !== original.amount
+    )
+      return undefined;
+    return scan.line_confidence?.[index] ?? null;
+  });
+  const verified = new Set(!stale ? scan.verified_line_indexes : []);
+  const statuses = review.lines.map((entry, index) => {
+    if (entry.removed) return 'Removed';
+    if (!entry.item_id) return 'Unmatched';
+    if (entry.confirmed && Number(entry.cases_per_unit) > 0) return 'Confirmed';
+    if (
+      !entry.confirmed &&
+      verified.has(index) &&
+      review.vendor_id === saved.review.vendor_id &&
+      entry === saved.review.lines[index]
+    )
+      return 'Matched';
+    return 'Needs review';
+  });
+  const matchedCount = statuses.filter((status) => status === 'Matched').length;
+  const exceptions = statuses.flatMap((status, index) =>
+    status === 'Needs review' || status === 'Unmatched' ? [index] : [],
+  );
+  const visible = reviewOnly
+    ? exceptions
+    : review.lines.map((_, index) => index);
+  const lineIndex = visible.includes(selectedIndex)
+    ? selectedIndex
+    : (visible[0] ?? -1);
+  const position = visible.indexOf(lineIndex);
   const line = review.lines[lineIndex];
+  useEffect(() => {
+    if (lineIndex >= 0 && selectedIndex !== lineIndex) selectLine(lineIndex);
+  }, [selectedIndex, lineIndex]);
   const code = line?.code.trim() || '';
   const description = line?.description.trim() || '';
   const [search, setSearch] = useState({ code, description });
@@ -224,6 +343,13 @@ export function VendorScanReview({
     staleTime: 60_000,
     retry: false,
   });
+  useEffect(() => {
+    if (preview) {
+      previewHeading.current?.focus({ preventScroll: true });
+      previewHeading.current?.scrollIntoView({ block: 'center' });
+    }
+  }, [preview]);
+
   const savedLine = saved.review.lines[lineIndex];
   const unsavedMatch =
     !line?.removed &&
@@ -244,6 +370,7 @@ export function VendorScanReview({
   }, [dirty]);
 
   function reset(value: Scan & { review: Review }) {
+    setEnteredTotal(undefined);
     setSaved(value);
     setReview(value.review);
     setPreview(undefined);
@@ -261,7 +388,13 @@ export function VendorScanReview({
   function patchLine(patch: Partial<ScanLine>) {
     update({
       lines: review.lines.map((entry, index) =>
-        index === lineIndex ? { ...entry, ...patch } : entry,
+        index === lineIndex
+          ? {
+              ...entry,
+              ...patch,
+              ...(patch.confirmed === false ? { remember: false } : {}),
+            }
+          : entry,
       ),
     });
   }
@@ -285,7 +418,7 @@ export function VendorScanReview({
   function stepLine(index: number) {
     selectLine(index);
     const list = lineList.current;
-    const entry = list?.children.item(index);
+    const entry = list?.children.item(visible.indexOf(index));
     if (!list || !entry) return;
     const listRect = list.getBoundingClientRect();
     const entryRect = entry.getBoundingClientRect();
@@ -294,6 +427,23 @@ export function VendorScanReview({
     } else if (entryRect.bottom > listRect.bottom) {
       list.scrollTop += entryRect.bottom - listRect.bottom;
     }
+  }
+
+  function applyBulk(lines: ScanLine[]) {
+    const next = { ...review, lines };
+    setReview(isEqual(next, saved.review) ? saved.review : next);
+    setPreview(undefined);
+  }
+
+  function confirmVerified() {
+    if (busy || stale || !matchedCount) return;
+    update({
+      lines: review.lines.map((entry, index) =>
+        statuses[index] === 'Matched'
+          ? { ...entry, confirmed: true, remember: false }
+          : entry,
+      ),
+    });
   }
 
   function chooseVendor() {
@@ -338,6 +488,9 @@ export function VendorScanReview({
     setPicker({
       kind: 'item',
       label: 'Choose inventory item',
+      currentItem: line.item_id
+        ? { id: line.item_id, name: line.item_name || `#${line.item_id}` }
+        : undefined,
       choose: (item) => selectItem(item, false),
     });
   }
@@ -359,14 +512,34 @@ export function VendorScanReview({
   }
 
   async function save() {
-    const { data } = await http.put<Scan & { review: Review }>(`/${scan.id}`, {
-      version: saved.version,
-      review,
+    if (billTotal === null || beforeShipping === null) return;
+    setSaving(true);
+    try {
+      const { data } = await http.put<Scan & { review: Review }>(
+        `/${scan.id}`,
+        {
+          version: saved.version,
+          review: { ...review, lines: bulk.linesForSave, total: billTotal },
+        },
+      );
+      setEnteredTotal(undefined);
+      setSaved(data);
+      setReview(data.review);
+      onChange(data);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function cancelScan() {
+    if (busy || stale || cancelVersion !== scan.version) return;
+    setCancelVersion(undefined);
+    await run(async () => {
+      const { data } = await http.post<Scan>(`/${scan.id}/cancel`, {
+        version: cancelVersion,
+      });
+      onChange(data);
     });
-    setSaved(data);
-    setReview(data.review);
-    onChange(data);
-    return data;
   }
 
   async function checkPurchase() {
@@ -396,17 +569,111 @@ export function VendorScanReview({
   }
 
   const values = line && caseValues(line);
+  const selectedScore = scores[lineIndex];
   const activeLines = review.lines.filter((entry) => !entry.removed);
   const removedCount = review.lines.length - activeLines.length;
-  const confirmed = review.lines.filter(
-    (entry) => !entry.removed && entry.confirmed && entry.item_id,
-  ).length;
+  const bulk = bulkMatches(
+    review,
+    saved.review,
+    currentRememberedIndexes(scan, saved),
+  );
+  const { confirmed } = bulk;
+  const allConfirmed = bulk.products > 0 && confirmed === bulk.products;
   return (
     <>
       <Prompt
         when={dirty}
         message="You have unsaved invoice edits. Leave this review?"
       />
+      <section className={styles.draftBar} aria-label="Draft actions">
+        <span role="status" aria-live="polite">
+          {saving ? (
+            <Tag icon="time">Saving draft…</Tag>
+          ) : dirty ? (
+            <Tag intent="warning" minimal icon="edit">
+              Unsaved changes
+            </Tag>
+          ) : (
+            <Tag intent="success" minimal icon="tick-circle">
+              Draft saved
+            </Tag>
+          )}
+        </span>
+        <div className={styles.draftButtons}>
+          <Button
+            minimal
+            intent="danger"
+            disabled={busy || stale}
+            onClick={() => setCancelVersion(saved.version)}
+          >
+            Cancel Scan
+          </Button>
+          <Button
+            icon="floppy-disk"
+            disabled={busy || stale || !dirty || invalidAmounts}
+            onClick={() => run(save)}
+          >
+            Save Draft
+          </Button>
+          <Button
+            intent="primary"
+            icon="eye-open"
+            disabled={busy || stale || invalidAmounts}
+            onClick={checkPurchase}
+          >
+            Preview Purchase
+          </Button>
+        </div>
+      </section>
+      <Dialog
+        isOpen={cancelVersion !== undefined}
+        onClose={() => setCancelVersion(undefined)}
+        title="Cancel this scan?"
+        style={{
+          width: 440,
+          maxWidth: 'calc(100vw - 32px)',
+          overflowWrap: 'anywhere',
+        }}
+      >
+        <DialogBody>
+          {cancelVersion !== scan.version ? (
+            <p>
+              This scan changed. Close this dialog and review the latest
+              version.
+            </p>
+          ) : (
+            <>
+              <p>
+                <strong>{scan.name || `Scan #${scan.id}`}</strong> will be
+                marked as cancelled in Recent scans. No bill will be created.
+                Inventory and previously saved vendor matches will stay
+                unchanged.
+              </p>
+              {dirty && (
+                <p>
+                  <strong>Unsaved changes will be lost.</strong>
+                </p>
+              )}
+            </>
+          )}
+        </DialogBody>
+        <DialogFooter
+          actions={
+            <>
+              <Button onClick={() => setCancelVersion(undefined)}>
+                Keep reviewing
+              </Button>
+              <Button
+                intent="danger"
+                disabled={busy || stale || cancelVersion !== scan.version}
+                onClick={cancelScan}
+              >
+                Cancel Scan
+              </Button>
+            </>
+          }
+        />
+      </Dialog>
       {stale && dirty && (
         <Callout intent="warning" role="alert">
           This review changed in Big Capital or Telegram. Reload the saved
@@ -442,30 +709,16 @@ export function VendorScanReview({
           <section className={styles.panel} aria-label="Invoice items">
             <div className={styles.row}>
               <h3>Invoice items</h3>
-              <div className={styles.row}>
-                <Button
-                  icon="add"
-                  onClick={() => {
-                    setLineIndex(review.lines.length);
-                    update({ lines: [...review.lines, makeLine()] });
-                  }}
-                >
-                  Add line
-                </Button>
-                <Button
-                  disabled={!dirty}
-                  intent="primary"
-                  onClick={() =>
-                    run(async () => {
-                      await save();
-                    })
-                  }
-                >
-                  Save review
-                </Button>
-              </div>
+              <Button
+                icon="add"
+                onClick={() => {
+                  setLineIndex(review.lines.length);
+                  update({ lines: [...review.lines, makeLine()] });
+                }}
+              >
+                Add line
+              </Button>
             </div>
-            {dirty && <p className={styles.draftHint}>Unsaved changes</p>}
             {removedCount > 0 && (
               <p className={styles.draftHint}>
                 {removedCount} {removedCount === 1 ? 'line is' : 'lines are'}{' '}
@@ -473,7 +726,7 @@ export function VendorScanReview({
                 on a row to restore it.
               </p>
             )}
-            {line ? (
+            {review.lines.length > 0 && (
               <>
                 <div className={styles.progress}>
                   <p id={matchProgressId}>
@@ -485,66 +738,178 @@ export function VendorScanReview({
                     max={Math.max(1, activeLines.length)}
                   />
                 </div>
+                <div className={styles.matchActions}>
+                  <div className={styles.row}>
+                    <span role="status">
+                      {matchedCount} matched · {exceptions.length} to review
+                    </span>
+                    <Button
+                      icon="tick-circle"
+                      intent="success"
+                      outlined
+                      disabled={!matchedCount || busy || stale}
+                      onClick={confirmVerified}
+                    >
+                      Confirm all verified matches
+                    </Button>
+                  </div>
+                  <div
+                    className={styles.bulkMatches}
+                    role="group"
+                    aria-label="Entire invoice"
+                  >
+                    <div className={styles.bulkOptions}>
+                      <Check
+                        checked={allConfirmed}
+                        mixed={confirmed > 0 && !allConfirmed}
+                        disabled={
+                          !bulk.products || (allConfirmed && !bulk.canUndo)
+                        }
+                        describedBy={bulkHelpId}
+                        onChange={(checked) => applyBulk(bulk.confirm(checked))}
+                      >
+                        Confirm all product matches
+                        <span aria-hidden="true">
+                          {' '}
+                          · {confirmed}/{bulk.products}
+                        </span>
+                      </Check>
+                      <Check
+                        checked={
+                          bulk.codeCount > 0 &&
+                          bulk.remembered === bulk.codeCount
+                        }
+                        mixed={
+                          bulk.remembered > 0 &&
+                          bulk.remembered < bulk.codeCount
+                        }
+                        disabled={!bulk.eligible}
+                        describedBy={bulkHelpId}
+                        onChange={(checked) =>
+                          applyBulk(
+                            bulk.remember(
+                              checked && bulk.pending < bulk.eligible,
+                            ),
+                          )
+                        }
+                      >
+                        Remember all vendor codes
+                        <span aria-hidden="true">
+                          {' '}
+                          · {bulk.remembered}/{bulk.codeCount}
+                        </span>
+                      </Check>
+                    </div>
+                    <div id={bulkHelpId}>
+                      <p>
+                        Applies to the entire invoice, including matches that
+                        need review. Only confirmed items can be remembered for
+                        this vendor.
+                      </p>
+                      {bulk.stored.size > 0 && (
+                        <p role="status">
+                          {bulk.stored.size}{' '}
+                          {bulk.stored.size === 1
+                            ? 'vendor code saved'
+                            : 'vendor codes saved'}{' '}
+                          for future invoices.
+                        </p>
+                      )}
+                      {bulk.pending > 0 && (
+                        <p>
+                          Save Draft or Preview Purchase will save these vendor
+                          codes for future invoices.
+                        </p>
+                      )}
+                      {bulk.conflicts > 0 && (
+                        <p>
+                          Conflicting vendor codes are skipped. Check the
+                          products and pack sizes on those lines.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <Check checked={reviewOnly} onChange={setReviewOnly}>
+                    Show only items needing review
+                  </Check>
+                </div>
+              </>
+            )}
+            {line ? (
+              <>
                 <ul
                   className={styles.lineList}
                   aria-label="Invoice item lines"
                   ref={lineList}
                 >
-                  {review.lines.map((entry, index) => (
-                    <li
-                      key={index}
-                      className={entry.removed ? styles.removedLine : undefined}
-                    >
-                      <button
-                        type="button"
-                        className={styles.selectLine}
-                        aria-pressed={lineIndex === index}
-                        onClick={(event) => {
-                          selectLine(index);
-                          if (event.detail === 0) lineEditor.current?.focus();
-                        }}
+                  {visible.map((index) => {
+                    const entry = review.lines[index];
+                    const status = statuses[index];
+                    return (
+                      <li
+                        key={index}
+                        className={
+                          entry.removed ? styles.removedLine : undefined
+                        }
                       >
-                        <span className={styles.itemText}>
-                          <strong>
-                            {entry.description || entry.code || 'New line'}
-                          </strong>
-                          <small>
-                            {entry.code || 'No vendor code'}
-                            {entry.shipped &&
-                              ` · Qty ${entry.shipped} ${entry.billing_unit}`}
-                            {entry.amount &&
-                              ` · ${money(entry.amount, review.currency)}`}
-                          </small>
-                        </span>
-                        <span
-                          className={
-                            entry.removed
-                              ? styles.lineStatus
-                              : entry.confirmed && entry.item_id
-                                ? styles.confirmed
-                                : styles.lineStatus
-                          }
+                        <button
+                          type="button"
+                          className={styles.selectLine}
+                          aria-pressed={lineIndex === index}
+                          onClick={(event) => {
+                            selectLine(index);
+                            if (event.detail === 0) lineEditor.current?.focus();
+                          }}
                         >
-                          {entry.removed
-                            ? 'Removed'
-                            : entry.confirmed && entry.item_id
-                              ? 'Confirmed'
-                              : entry.item_id
-                                ? 'Review'
-                                : 'Unmatched'}
-                        </span>
-                      </button>
-                      <Button
-                        minimal
-                        icon={entry.removed ? 'undo' : 'trash'}
-                        intent={entry.removed ? 'none' : 'danger'}
-                        aria-label={`${entry.removed ? 'Undo removal of' : 'Remove'} line ${index + 1}${entry.code ? ` · ${entry.code}` : ''}`}
-                        onClick={() => toggleRemoval(index)}
-                      >
-                        {entry.removed ? 'Undo removal' : undefined}
-                      </Button>
-                    </li>
-                  ))}
+                          <span className={styles.itemText}>
+                            <strong>
+                              {entry.description || entry.code || 'New line'}
+                            </strong>
+                            <small>
+                              {entry.code || 'No vendor code'}
+                              {entry.shipped &&
+                                ` · Qty ${entry.shipped} ${entry.billing_unit}`}
+                              {entry.amount &&
+                                ` · ${money(entry.amount, review.currency)}`}
+                            </small>
+                          </span>
+                          <span className={styles.rowAssessment}>
+                            <span
+                              className={
+                                status === 'Matched' || status === 'Confirmed'
+                                  ? styles.confirmed
+                                  : status === 'Needs review'
+                                    ? styles.needsReview
+                                    : status === 'Unmatched'
+                                      ? styles.unmatched
+                                      : styles.lineStatus
+                              }
+                            >
+                              {status}
+                            </span>
+                            {!entry.removed && (
+                              <span className={styles.confidenceLabel}>
+                                {scores[index]
+                                  ? `${scores[index]?.percent}% confidence`
+                                  : scores[index] === undefined
+                                    ? 'Pending'
+                                    : 'No score'}
+                              </span>
+                            )}
+                          </span>
+                        </button>
+                        <Button
+                          minimal
+                          icon={entry.removed ? 'undo' : 'trash'}
+                          intent={entry.removed ? 'none' : 'danger'}
+                          aria-label={`${entry.removed ? 'Undo removal of' : 'Remove'} line ${index + 1}${entry.code ? ` · ${entry.code}` : ''}`}
+                          onClick={() => toggleRemoval(index)}
+                        >
+                          {entry.removed ? 'Undo removal' : undefined}
+                        </Button>
+                      </li>
+                    );
+                  })}
                 </ul>
                 <div
                   className={styles.lineEditor}
@@ -572,15 +937,15 @@ export function VendorScanReview({
                           small
                           icon="chevron-left"
                           aria-label="Previous item"
-                          disabled={lineIndex === 0}
-                          onClick={() => stepLine(lineIndex - 1)}
+                          disabled={position === 0}
+                          onClick={() => stepLine(visible[position - 1])}
                         />
                         <Button
                           small
                           icon="chevron-right"
                           aria-label="Next item"
-                          disabled={lineIndex === review.lines.length - 1}
-                          onClick={() => stepLine(lineIndex + 1)}
+                          disabled={position === visible.length - 1}
+                          onClick={() => stepLine(visible[position + 1])}
                         />
                       </ButtonGroup>
                     </div>
@@ -598,6 +963,25 @@ export function VendorScanReview({
                     <p className={styles.selectedDescription}>
                       {line.description || 'New invoice line'}
                     </p>
+                    {!line.removed &&
+                      (selectedScore ? (
+                        <ConfidenceDetails score={selectedScore} />
+                      ) : (
+                        <p className={styles.draftHint}>
+                          {selectedScore === undefined
+                            ? stale
+                              ? 'Reload the latest draft to see confidence.'
+                              : 'Save Draft to update confidence.'
+                            : 'No score yet. Confidence requires a known vendor code linked to this inventory item.'}
+                        </p>
+                      ))}
+                    {statuses[lineIndex] === 'Needs review' &&
+                      !Number(line.cases_per_unit) && (
+                        <Callout className={styles.spaced} intent="warning">
+                          Verify how many inventory cases each billed unit
+                          represents.
+                        </Callout>
+                      )}
                     {line.attention && (
                       <Callout className={styles.spaced} intent="warning">
                         {line.attention}
@@ -660,53 +1044,66 @@ export function VendorScanReview({
                     <Check
                       checked={line.confirmed}
                       disabled={!line.item_id}
-                      onChange={(confirmed) =>
-                        patchLine({
-                          confirmed,
-                          ...(!confirmed ? { remember: false } : {}),
-                        })
-                      }
+                      onChange={(confirmed) => patchLine({ confirmed })}
                     >
                       Confirm product match
                     </Check>
                     <Check
-                      checked={!!line.remember}
-                      disabled={
-                        !line.confirmed || !line.code || !review.vendor_id
+                      checked={
+                        bulk.stored.has(line) ||
+                        (bulk.canRemember(line) && !!line.remember)
                       }
+                      disabled={!bulk.canRemember(line)}
                       onChange={(remember) => patchLine({ remember })}
                     >
-                      Remember this vendor code
+                      {bulk.stored.has(line)
+                        ? 'Vendor code saved'
+                        : 'Remember this vendor code'}
                     </Check>
-                    {unsavedMatch && <p>Save review to keep this match.</p>}
-                    <h5 className={styles.groupHeading}>Quantity and cost</h5>
-                    <div className={styles.fields}>
-                      <Input
-                        label="Shipped quantity"
-                        value={line.shipped}
-                        decimal
-                        onChange={(shipped) => patchLine({ shipped })}
-                      />
-                      <Input
-                        label="Price per vendor billing unit"
-                        value={line.unit_price}
-                        decimal
-                        onChange={(unit_price) => patchLine({ unit_price })}
-                      />
-                      <Input
-                        label="Invoice line amount"
-                        value={line.amount}
-                        decimal
-                        onChange={(amount) => patchLine({ amount })}
-                      />
-                      <Input
-                        label="Cases per vendor billing unit"
-                        value={line.cases_per_unit}
-                        decimal
-                        onChange={(cases_per_unit) =>
-                          patchLine({ cases_per_unit, confirmed: false })
-                        }
-                      />
+                    {bulk.missingFactor(line) && !line.removed && (
+                      <p className={styles.draftHint}>
+                        Enter cases per unit to update this vendor code. A blank
+                        field keeps the saved conversion.
+                      </p>
+                    )}
+                    {unsavedMatch && (
+                      <p>Select Save Draft to keep this match.</p>
+                    )}
+                    <div className={styles.costGroup}>
+                      <div className={styles.costHeading}>
+                        <h5>Quantity and cost</h5>
+                        {line.billing_unit && (
+                          <span>Vendor billing unit · {line.billing_unit}</span>
+                        )}
+                      </div>
+                      <div className={styles.costFields}>
+                        <Input
+                          label="Shipped quantity"
+                          value={line.shipped}
+                          decimal
+                          onChange={(shipped) => patchLine({ shipped })}
+                        />
+                        <Input
+                          label="Unit price"
+                          value={line.unit_price}
+                          decimal
+                          onChange={(unit_price) => patchLine({ unit_price })}
+                        />
+                        <Input
+                          label="Line amount"
+                          value={line.amount}
+                          decimal
+                          onChange={(amount) => patchLine({ amount })}
+                        />
+                        <Input
+                          label="Cases per unit"
+                          value={line.cases_per_unit}
+                          decimal
+                          onChange={(cases_per_unit) =>
+                            patchLine({ cases_per_unit, confirmed: false })
+                          }
+                        />
+                      </div>
                     </div>
                     <details className={styles.vendorDetails}>
                       <summary>Vendor item details</summary>
@@ -759,12 +1156,7 @@ export function VendorScanReview({
                         />
                       </div>
                     </details>
-                    {line.confirmed && !line.cases_per_unit && (
-                      <p className={styles.caseSummary}>
-                        Verify the case conversion before recording this
-                        purchase.
-                      </p>
-                    )}
+
                     {values && (
                       <p className={styles.caseSummary}>
                         <strong>{values.quantity} cases</strong> ·{' '}
@@ -774,6 +1166,10 @@ export function VendorScanReview({
                   </fieldset>
                 </div>
               </>
+            ) : reviewOnly ? (
+              <p role="status">
+                No items need review. Clear the filter to see all lines.
+              </p>
             ) : (
               <p>
                 Check the original invoice and add any product lines that could
@@ -781,7 +1177,7 @@ export function VendorScanReview({
               </p>
             )}
           </section>
-          <details className={styles.disclosure}>
+          <details className={`${styles.disclosure} ${styles.invoiceDetails}`}>
             <summary>
               Invoice details
               <span className={styles.invoiceSummary}>
@@ -793,7 +1189,12 @@ export function VendorScanReview({
                   .join(' · ')}
               </span>
             </summary>
-            <div className={styles.fields}>
+            {review.vendor_name && !review.vendor_id && (
+              <p className={styles.draftHint}>
+                Vendor read from invoice: {review.vendor_name}
+              </p>
+            )}
+            <div className={styles.invoiceFields}>
               <SelectField
                 label="vendor"
                 value={
@@ -803,11 +1204,6 @@ export function VendorScanReview({
                 }
                 onClick={chooseVendor}
               />
-              {review.vendor_name && !review.vendor_id && (
-                <p className={styles.field}>
-                  Vendor read from invoice: {review.vendor_name}
-                </p>
-              )}
               <Input
                 label="Vendor invoice number"
                 value={review.invoice_number}
@@ -860,11 +1256,17 @@ export function VendorScanReview({
                 }
                 onClick={() => chooseField('branch_id', 'branch', 'branch')}
               />
+            </div>
+            <h3 className={styles.amountHeading}>Amounts</h3>
+            <div className={styles.amountFields}>
               <Input
-                label="Invoice total"
-                value={review.total}
+                label="Invoice total before shipping"
+                value={beforeShipping ?? ''}
                 decimal
-                onChange={(total) => update({ total })}
+                onChange={(value) => {
+                  setEnteredTotal(value);
+                  setPreview(undefined);
+                }}
               />
               <Input
                 label="Discount"
@@ -872,6 +1274,14 @@ export function VendorScanReview({
                 decimal
                 onChange={(discount) => update({ discount })}
               />
+              <Input
+                label="Tax"
+                value={review.tax}
+                decimal
+                onChange={(tax) => update({ tax })}
+              />
+            </div>
+            <div className={styles.chargeFields}>
               <Input
                 label="Delivery charge"
                 value={review.shipping}
@@ -894,12 +1304,6 @@ export function VendorScanReview({
                   }
                 />
               )}
-              <Input
-                label="Tax"
-                value={review.tax}
-                decimal
-                onChange={(tax) => update({ tax })}
-              />
               {Number(review.tax) > 0 && (
                 <SelectField
                   label="tax rate"
@@ -911,6 +1315,23 @@ export function VendorScanReview({
                 />
               )}
             </div>
+            {invalidAmounts ? (
+              <Callout intent="warning" role="alert">
+                Check the invoice amount before shipping and the delivery
+                charge. Enter nonnegative amounts with up to two decimal places.
+              </Callout>
+            ) : (
+              <div
+                className={styles.billTotal}
+                role="status"
+                aria-label="Bill total including shipping"
+              >
+                <strong>Bill total including shipping</strong>
+                <strong>
+                  {billTotal ? money(billTotal, review.currency) : '—'}
+                </strong>
+              </div>
+            )}
           </details>
           <section className={styles.panel} aria-label="Review actions">
             <Check
@@ -925,15 +1346,12 @@ export function VendorScanReview({
               stock adjustment, or if you’re unsure. Preview the purchase to
               review the quantities and costs before recording the bill.
             </p>
-            <div className={styles.actions}>
-              <Button intent="primary" onClick={checkPurchase}>
-                Preview purchase
-              </Button>
-            </div>
           </section>
           {preview && (
             <section className={styles.panel} aria-label="Purchase preview">
-              <h3>Purchase preview</h3>
+              <h3 ref={previewHeading} tabIndex={-1}>
+                Purchase preview
+              </h3>
               {preview.issues?.length > 0 && (
                 <Callout intent="warning" title="Resolve these before posting">
                   <ul>
@@ -971,14 +1389,22 @@ export function VendorScanReview({
                           .toFixed(6),
                       )}
                     </dd>
-                    <dt>Delivery</dt>
+                    <dt>Invoice total before shipping</dt>
+                    <dd>
+                      {beforeShipping
+                        ? money(beforeShipping, review.currency)
+                        : '—'}
+                    </dd>
+                    <dt>Delivery charge</dt>
                     <dd>{money(review.shipping, review.currency)}</dd>
                     <dt>Tax</dt>
                     <dd>{money(review.tax, review.currency)}</dd>
                     <dt>Discount</dt>
                     <dd>{money(review.discount, review.currency)}</dd>
-                    <dt>Invoice total</dt>
-                    <dd>{money(review.total, review.currency)}</dd>
+                    <dt>Bill total including shipping</dt>
+                    <dd>
+                      {billTotal ? money(billTotal, review.currency) : '—'}
+                    </dd>
                     {review.warehouse_id && (
                       <>
                         <dt>Warehouse</dt>
