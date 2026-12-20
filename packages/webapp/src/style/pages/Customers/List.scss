@@ -1,4 +1,21 @@
 .dashboard__insider--customers-list {
+  // Keep the overview, actions, table, and pagination in the page's scroll area.
+  > .dashboard__page-content,
+  .dashboard__datatable {
+    flex: 0 0 auto;
+  }
+
+  .dashboard__datatable {
+    overflow: visible;
+  }
+
+  .bigcapital-datatable.has-sticky {
+    .thead,
+    .tfoot {
+      position: static;
+    }
+  }
+
   .bigcapital-datatable {
     .tbody {
       .tr .td {
@@ -10,7 +27,7 @@
         .avatar {
           --x-color-background: #adbcc9;
           --x-color-text: #fff;
-            
+
           .bp4-dark & {
             --x-color-background: rgba(255, 255, 255, 0.2);
             --x-color-text: #fff;

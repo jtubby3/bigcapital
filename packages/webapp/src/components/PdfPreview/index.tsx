@@ -20,7 +20,13 @@ export function PdfDocumentPreview({
       Failed to load the PDF document. Please try again.
     </div>
   ) : (
-    <embed src={url} height={height} width={width} />
+    <iframe
+      title="PDF document preview"
+      src={url}
+      height={height}
+      width={width}
+      style={{ border: 0 }}
+    />
   );
 
   return (
