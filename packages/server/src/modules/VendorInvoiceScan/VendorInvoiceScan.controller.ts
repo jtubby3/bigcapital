@@ -84,8 +84,11 @@ export class VendorInvoiceScanController {
     @Param('id', ParseIntPipe) id: number,
     @Query('code') code: string,
     @Query('description') description: string,
+    @Query('pack') pack?: string,
+    @Query('unit') unit?: string,
+    @Query('vendor') vendor?: string,
   ) {
-    return this.scans.suggestions(id, code, description);
+    return this.scans.suggestions(id, code, description, pack, unit, vendor);
   }
 
   @Get(':id/preview')
