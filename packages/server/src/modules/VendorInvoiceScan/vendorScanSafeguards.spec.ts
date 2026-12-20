@@ -33,6 +33,7 @@ const draft = {
 };
 
 function fixture(active = true, existing = [] as (typeof line)[]) {
+  const history = jest.fn();
   const insert = jest.fn(() => ({
     onConflict: () => ({ merge: async () => undefined }),
   }));
@@ -54,7 +55,7 @@ function fixture(active = true, existing = [] as (typeof line)[]) {
           forUpdate: async () => existing,
         }),
       }),
-      insert,
+      insert: table === 'vendor_invoice_learning' ? history : insert,
       update: async () => undefined,
     };
     return query;
@@ -69,7 +70,7 @@ function fixture(active = true, existing = [] as (typeof line)[]) {
       get: async () => ({}),
     },
   ) as VendorInvoiceScanService;
-  return { service, insert };
+  return { service, insert, history };
 }
 
 it.each([
@@ -110,6 +111,9 @@ it('blocks replacing a known conversion with a blank while allowing new product-
   const fresh = fixture();
   await fresh.service.save(1, 1, blank);
   expect(fresh.insert).toHaveBeenCalledTimes(1);
+  expect(fresh.history).toHaveBeenCalledWith([
+    expect.objectContaining({ itemId: 44, casesPerUnit: null }),
+  ]);
 });
 
 it('rejects inactive products before writing a vendor code', async () => {

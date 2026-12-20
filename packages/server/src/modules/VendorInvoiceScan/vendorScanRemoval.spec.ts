@@ -54,6 +54,7 @@ it('removes only the chosen review line and retains the remaining confirmations 
   const service = Object.assign(
     Object.create(VendorInvoiceScanService.prototype),
     {
+      cls: { get: () => 1 },
       access: async () => undefined,
       db: () => ({ transaction: async (action) => action(transaction) }),
       row: async () => ({
@@ -100,4 +101,5 @@ it('removes only the chosen review line and retains the remaining confirmations 
   });
   expect(restored.review.lines[0].removed).not.toBe(true);
   expect(restored.review.lines[0].confirmed).toBe(true);
+  expect(tables).not.toContain('vendor_invoice_learning');
 });

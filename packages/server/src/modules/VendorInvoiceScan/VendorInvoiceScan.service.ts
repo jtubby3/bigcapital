@@ -29,6 +29,7 @@ import { OptionKind, Review, Scan, ScanFileInput, VendorScanProgress } from './v
 import { emptyReview, normalizeReview } from './vendorScanReview';
 import { lineConfidence, reconcileInvoice, verifiedMatchIndexes } from './vendorScanAccounting';
 import { descriptionWords, rankItemSuggestions } from './vendorScanSuggestions';
+import { learningEvents } from './vendorScanLearning';
 
 export const VENDOR_SCAN_QUEUE = 'vendor-invoice-scan';
 export const VENDOR_SCAN_MAX_FILES = 10;
@@ -453,6 +454,10 @@ export class VendorInvoiceScanService {
           casesPerUnit: line.casesPerUnit, userId: this.cls.get('userId'),
         }).onConflict(['vendorId', 'codeHash']).merge();
       }
+      // History records decisions only. Remember remains the sole opt-in for
+      // changing the operational vendor mapping used by future scans.
+      const events = learningEvents(id, version + 1, this.cls.get('userId'), original, review);
+      if (events.length) await trx('vendor_invoice_learning').insert(events);
       await trx(SCANS).where({ id }).update({ review: JSON.stringify(review), version: version + 1 });
     });
     return this.get(id);
