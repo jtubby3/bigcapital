@@ -330,12 +330,18 @@ export function VendorScanReview({
     Boolean(code || description);
   const searchCurrent =
     search.code === code && search.description === description;
+  const suggestionParams = {
+    ...search,
+    pack: line?.pack?.trim() || '',
+    unit: line?.billing_unit?.trim() || '',
+    vendor: review.vendor_id || 0,
+  };
   const suggestions = useQuery({
-    queryKey: [...key, 'suggestions', scan.id, search.code, search.description],
+    queryKey: [...key, 'suggestions', scan.id, saved.version, suggestionParams],
     queryFn: async ({ signal }) =>
       (
         await http.get<ItemSuggestion[]>(`/${scan.id}/suggestions`, {
-          params: search,
+          params: suggestionParams,
           signal,
         })
       ).data,
