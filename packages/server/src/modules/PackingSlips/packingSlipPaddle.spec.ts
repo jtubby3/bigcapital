@@ -243,7 +243,7 @@ describe('scan-only invoice-number verification', () => {
     expect((await run([noDate], [excess]))[0].result.verified).toBe(false);
   });
 
-  it('rereads an unreadable QTY heading without replacing original shipped quantities', async () => {
+  it('keeps original shipped quantities when the QTY heading is unreadable', async () => {
     const table = {
       ...currentPage,
       lines: [
@@ -266,6 +266,7 @@ describe('scan-only invoice-number verification', () => {
         },
       ],
     };
+    const originalTable = JSON.stringify(table);
     const reader = jest.fn().mockResolvedValue({
       number: recovered.number,
       ship: [],
@@ -277,10 +278,7 @@ describe('scan-only invoice-number verification', () => {
     expect((await run([table], [invoice], reader))[0].result.verified).toBe(
       true,
     );
-    expect(reader).toHaveBeenCalledWith(11, [
-      expect.objectContaining({ kind: 'number' }),
-      expect.objectContaining({ kind: 'table' }),
-    ]);
+    expect(JSON.stringify(table)).toBe(originalTable);
     const conflict = {
       ...invoice,
       entries: [{ ...invoice.entries[0], quantity: 1 }],
