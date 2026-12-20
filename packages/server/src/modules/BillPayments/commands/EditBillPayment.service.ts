@@ -126,8 +126,14 @@ export class EditBillPayment {
       .forUpdate()
       .throwIfNotFound();
 
-    if (await trx('monthly_vendor_payments').where({paymentId:billPaymentId}).first()) {
-      throw new ConflictException('This payment belongs to a settled monthly worksheet.');
+    if (
+      await trx('monthly_vendor_payments')
+        .where({ paymentId: billPaymentId })
+        .first()
+    ) {
+      throw new ConflictException(
+        'This payment belongs to a settled monthly worksheet.',
+      );
     }
     // Retrieves the payment vendor or throw not found error.
     const vendor = await this.vendorModel()
@@ -158,6 +164,7 @@ export class EditBillPayment {
       await this.validators.validatePaymentNumber(
         billPaymentObj.paymentNumber,
         billPaymentId,
+        trx,
       );
     }
     // Validates the withdrawal account currency code.

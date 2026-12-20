@@ -77,3 +77,12 @@ it('holds changed draft rows for review and does not silently add later bills', 
   );
   expect(next.rows.map((r) => r.selected)).toEqual([false, false]);
 });
+
+it('excludes fractional-cent balances even when a client selects them', () => {
+  const sources = [{ ...bill, fractional: true }];
+  const sheet = buildSheet(sources, settings);
+  expect(sheet.rows[0].selected).toBe(false);
+  expect(sheet.rows[0].warning).toMatch(/cent/);
+  sheet.rows[0].selected = true;
+  expect(() => reviewSheet(draftFrom(sheet), sources)).toThrow();
+});

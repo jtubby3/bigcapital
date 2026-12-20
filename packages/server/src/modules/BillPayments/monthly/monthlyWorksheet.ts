@@ -9,6 +9,7 @@ export interface Source {
   due: number;
   fee: number | null;
   partial: boolean;
+  fractional?: boolean;
 }
 export type Preferences = {
   delivery: boolean;
@@ -102,6 +103,7 @@ export function draftFrom(input: any): Draft {
       due: r.due,
       fee: r.fee,
       partial: flag(r.partial),
+      fractional: flag(r.fractional ?? false),
       selected: flag(r.selected),
       credit: r.credit,
       comment: str(r.comment, 500),
@@ -124,7 +126,8 @@ const same = (a: Source, b: Source) =>
   a.number === b.number &&
   a.date === b.date &&
   a.fee === b.fee &&
-  a.partial === b.partial;
+  a.partial === b.partial &&
+  !!a.fractional === !!b.fractional;
 
 export function buildSheet(
   sources: Source[],
@@ -138,18 +141,20 @@ export function buildSheet(
     const auto = settings.delivery && s.kind === 'bill';
     const fee =
       auto && !s.partial && s.fee !== null && s.fee <= s.due ? s.fee : 0;
-    const warning = changed
-      ? 'Balance or invoice changed. Review before including.'
-      : previous && !old
-        ? 'New since draft'
-        : s.partial
-          ? 'Previously paid or credited. Check remaining balance.'
-          : auto && !fee
-            ? 'Verify delivery fee'
-            : '';
+    const warning = s.fractional
+      ? 'Balance includes a fraction of a cent. Review the original.'
+      : changed
+        ? 'Balance or invoice changed. Review before including.'
+        : previous && !old
+          ? 'New since draft'
+          : s.partial
+            ? 'Previously paid or credited. Check remaining balance.'
+            : auto && !fee
+              ? 'Verify delivery fee'
+              : '';
     return {
       ...s,
-      selected: changed ? false : (old?.selected ?? !previous),
+      selected: s.fractional || changed ? false : (old?.selected ?? !previous),
       credit: !changed && old ? old.credit : s.kind === 'memo' ? s.due : fee,
       comment: old?.comment || '',
       warning,
@@ -177,7 +182,7 @@ export function reviewSheet(draft: Draft, sources: Source[] = draft.rows) {
       throw new ConflictException(
         'Invoice or memo changed. Reload and review the worksheet.',
       );
-    valid(r.credit <= r.due);
+    valid(!current.fractional && r.credit <= r.due);
   }
   const ordered = selected.sort(
     (a, b) => a.date.localeCompare(b.date) || a.id - b.id,

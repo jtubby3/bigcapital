@@ -17,6 +17,7 @@ export type Line = {
   warning: string;
   selected: boolean;
   partial: boolean;
+  fractional?: boolean;
 };
 export type Draft = {
   version: number;
@@ -64,7 +65,12 @@ export function totals(d: Draft) {
     bills = 0,
     invalid = false;
   for (const r of d.rows.filter((l) => l.selected)) {
-    if (!Number.isSafeInteger(r.credit) || r.credit < 0 || r.credit > r.due)
+    if (
+      r.fractional ||
+      !Number.isSafeInteger(r.credit) ||
+      r.credit < 0 ||
+      r.credit > r.due
+    )
       invalid = true;
     if (r.kind === 'memo') {
       memos += r.credit;
@@ -94,6 +100,7 @@ export function status(v: Vendor) {
   if (!v.active) return 'Inactive';
   if (!v.supported) return 'Currency review';
   if (!v.draft.rows.length) return 'No bills';
+  if (v.settings.frequency !== 'monthly') return 'Needs review';
   if (v.draft.rows.some((r) => r.warning) || totals(v.draft).invalid)
     return 'Needs review';
   return v.draft.version ? 'Draft' : 'Ready to pay';

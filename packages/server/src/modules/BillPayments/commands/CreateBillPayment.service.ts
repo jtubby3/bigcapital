@@ -133,7 +133,11 @@ export class CreateBillPaymentService {
     );
     // Validate the payment number uniquiness.
     if (billPaymentObj.paymentNumber) {
-      await this.validators.validatePaymentNumber(billPaymentObj.paymentNumber);
+      await this.validators.validatePaymentNumber(
+        billPaymentObj.paymentNumber,
+        undefined,
+        trx,
+      );
     }
     // Validates the withdrawal account currency code.
     this.validators.validateWithdrawalAccountCurrency(

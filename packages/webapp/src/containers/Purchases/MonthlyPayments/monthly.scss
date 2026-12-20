@@ -378,6 +378,9 @@
   }
 }
 @media print {
+  .mp-root .mp-panel {
+    display: none !important;
+  }
   @page {
     size: letter;
     margin: 0.6in;

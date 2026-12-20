@@ -50,8 +50,13 @@ export class LedgerStorageService {
     ];
     await Promise.all(tasks);
 
-    // Queues the ledger deltas to the ClickHouse analytics store.
-    this.ledgerClickHouseSink.onLedgerCommitted(ledger);
+    // Do not queue deltas from a payment that fails a later transaction check.
+    const publish = () => this.ledgerClickHouseSink.onLedgerCommitted(ledger);
+    if (trx?.executionPromise) {
+      void trx.executionPromise.then(publish, () => undefined);
+    } else {
+      publish();
+    }
   };
 
   /**

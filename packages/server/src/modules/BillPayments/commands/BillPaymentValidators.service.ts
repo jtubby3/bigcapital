@@ -86,16 +86,18 @@ export class BillPaymentValidators {
   public async validatePaymentNumber(
     paymentMadeNumber: string,
     notPaymentMadeId?: number,
+    trx?: Knex.Transaction,
   ) {
-    const foundBillPayment = await this.billPaymentModel()
-      .query()
-      .onBuild((builder: any) => {
-        builder.findOne('payment_number', paymentMadeNumber);
+    const lookup = this.billPaymentModel().query(trx);
+    // Lock the indexed number (or gap) through insert/update in both payment paths.
+    if (trx) lookup.forUpdate();
+    const foundBillPayment = await lookup.onBuild((builder: any) => {
+      builder.findOne('payment_number', paymentMadeNumber);
 
-        if (notPaymentMadeId) {
-          builder.whereNot('id', notPaymentMadeId);
-        }
-      });
+      if (notPaymentMadeId) {
+        builder.whereNot('id', notPaymentMadeId);
+      }
+    });
 
     if (foundBillPayment) {
       throw new ServiceError(ERRORS.BILL_PAYMENT_NUMBER_NOT_UNQIUE);

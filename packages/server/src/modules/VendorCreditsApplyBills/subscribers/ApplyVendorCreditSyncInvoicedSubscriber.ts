@@ -19,7 +19,9 @@ export class ApplyVendorCreditSyncInvoicedSubscriber {
    * is created.
    * @param {IVendorCreditApplyToBillsCreatedPayload} payload -
    */
-  @OnEvent(events.vendorCredit.onApplyToInvoicesCreated)
+  @OnEvent(events.vendorCredit.onApplyToInvoicesCreated, {
+    suppressErrors: false,
+  })
   async incrementInvoicedAmountOnceCreditApplied({
     vendorCredit,
     vendorCreditAppliedBills,

@@ -33,6 +33,8 @@ const sheets = 'monthly_vendor_payments',
   prefs = 'vendor_payment_settings';
 const decode = (x: any) => (typeof x === 'string' ? JSON.parse(x) : x);
 const cents = (n: number) => Math.round(Number(n) * 100);
+const fractional = (amount: number) =>
+  !Number.isFinite(amount) || Math.abs(amount - cents(amount) / 100) > 1e-8;
 const day = (d: Date | string) =>
   d instanceof Date ? d.toISOString().slice(0, 10) : String(d).slice(0, 10);
 function cutoff(month: string) {
@@ -122,7 +124,7 @@ export class MonthlyPayments {
       invoices = await bills;
     const byVendor = new Map<number, Source[]>();
     const add = (v: number, s: Source) => {
-      if (s.due <= 0) return;
+      if (s.due <= 0 && !s.fractional) return;
       if (!byVendor.has(v)) byVendor.set(v, []);
       byVendor.get(v).push(s);
     };
@@ -140,7 +142,11 @@ export class MonthlyPayments {
           !Number(e.discount),
       );
       const fee =
-        charges.length === 1 && !Number(b.discount)
+        charges.length === 1 &&
+        !Number(b.discount) &&
+        !(Number(b.adjustment) < 0) &&
+        !fractional(Number(charges[0].rate)) &&
+        !b.entries.some((e) => Number(e.rate) < 0 || Number(e.quantity) < 0)
           ? cents(charges[0].rate)
           : null;
       add(b.vendorId, {
@@ -149,6 +155,7 @@ export class MonthlyPayments {
         date: day(b.billDate),
         number: b.billNumber || String(b.id),
         due: cents(b.dueAmount),
+        fractional: fractional(b.dueAmount),
         partial,
         fee,
       });
@@ -156,12 +163,15 @@ export class MonthlyPayments {
     for (const m of memos) {
       if (m.currencyCode !== currency || Number(m.exchangeRate) !== 1) continue;
       const used = Number(m.refundedAmount) + Number(m.invoicedAmount);
+      const remaining = Math.min(m.creditsRemaining, m.total - used);
+      if (remaining <= 0) continue;
       add(m.vendorId, {
         kind: 'memo',
         id: m.id,
         date: day(m.vendorCreditDate),
         number: m.vendorCreditNumber || String(m.id),
-        due: Math.min(cents(m.creditsRemaining), cents(m.total - used)),
+        due: cents(remaining),
+        fractional: fractional(remaining),
         partial: used > 0,
         fee: 0,
       });
@@ -311,6 +321,29 @@ export class MonthlyPayments {
     });
   }
 
+  private async applyMemo(
+    trx: Knex.Transaction,
+    a: { vendorCreditId: number; billId: number; amount: number },
+  ) {
+    const { vendorCreditId, billId, amount } = a;
+    const read = async () =>
+      Number(
+        (await trx('vendor_credits').where({ id: vendorCreditId }).first())
+          .invoicedAmount,
+      );
+    const before = await read();
+    await this.applications.applyVendorCreditToBills(
+      vendorCreditId,
+      { entries: [{ billId, amount: amount / 100 }] },
+      trx,
+    );
+    const delta = (await read()) - before;
+    if (fractional(delta) || cents(delta) !== amount)
+      throw new ConflictException(
+        'Credit memo balance failed verification. No payment recorded.',
+      );
+  }
+
   private async post(
     trx: Knex.Transaction,
     vendorId: number,
@@ -337,11 +370,7 @@ export class MonthlyPayments {
       .update({ paymentMethod: draft.method });
     for (const a of result.applications) {
       const { vendorCreditId, billId } = a;
-      await this.applications.applyVendorCreditToBills(
-        vendorCreditId,
-        { entries: [{ billId, amount: a.amount / 100 }] },
-        trx,
-      );
+      await this.applyMemo(trx, a);
       const applied = await trx('vendor_credit_applied_bill')
         .where({ vendorCreditId, billId })
         .orderBy('id', 'desc')
@@ -435,7 +464,11 @@ export class MonthlyPayments {
       .findByIds(result.allocations.map((a) => a.id));
     if (
       settled.length !== result.allocations.length ||
-      settled.some((b) => cents(b.dueAmount) !== 0)
+      settled.some((b) => {
+        const signed =
+          b.total - Number(b.paymentAmount) - Number(b.creditedAmount);
+        return fractional(signed) || cents(signed) !== 0;
+      })
     )
       throw new ConflictException(
         'Bill balances changed. No payment recorded.',

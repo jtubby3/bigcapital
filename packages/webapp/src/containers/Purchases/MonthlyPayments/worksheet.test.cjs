@@ -73,3 +73,8 @@ assert.ok(!print().includes('CM-200'));
 draft.rows[1].credit = 999999;
 assert.ok(out.totals(draft).invalid);
 console.log('Worksheet calculations, selections and remittance privacy passed');
+const css = fs.readFileSync(__dirname + '/monthly.scss', 'utf8');
+assert.match(
+  css,
+  /@media print[^]*?\.mp-panel\s*\{\s*display: none !important/,
+);

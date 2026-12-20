@@ -154,6 +154,9 @@ function Directory({
                   <tr key={v.id} onClick={() => open(v.id)}>
                     <td>
                       <button className="mp-link">{v.name}</button>
+                      {v.settings.frequency !== 'monthly' && (
+                        <small>Payment schedule · {v.settings.frequency}</small>
+                      )}
                     </td>
                     <td>{t.bills}</td>
                     <td>{val(t.gross)}</td>
@@ -365,6 +368,7 @@ function Worksheet({
                     <input
                       type="checkbox"
                       aria-label={'Include ' + r.number}
+                      disabled={r.fractional}
                       checked={r.selected}
                       onChange={(e) => edit(r, { selected: e.target.checked })}
                     />
