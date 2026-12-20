@@ -4,6 +4,7 @@ import {
   IBillPaymentEditingPayload,
   IBillPaymentEventEditedPayload,
 } from '../types/BillPayments.types';
+import { ConflictException } from '@nestjs/common';
 import { Knex } from 'knex';
 import { BillPayment } from '../models/BillPayment';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -125,6 +126,9 @@ export class EditBillPayment {
       .forUpdate()
       .throwIfNotFound();
 
+    if (await trx('monthly_vendor_payments').where({paymentId:billPaymentId}).first()) {
+      throw new ConflictException('This payment belongs to a settled monthly worksheet.');
+    }
     // Retrieves the payment vendor or throw not found error.
     const vendor = await this.vendorModel()
       .query(trx)

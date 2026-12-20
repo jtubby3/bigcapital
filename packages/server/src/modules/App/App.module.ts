@@ -60,6 +60,7 @@ import { SaleReceiptsModule } from '../SaleReceipts/SaleReceipts.module';
 import { ManualJournalsModule } from '../ManualJournals/ManualJournals.module';
 import { CreditNotesModule } from '../CreditNotes/CreditNotes.module';
 import { VendorCreditsModule } from '../VendorCredit/VendorCredits.module';
+import { MonthlyPaymentsModule } from '../BillPayments/monthly/MonthlyPayments.module';
 import { VendorCreditApplyBillsModule } from '../VendorCreditsApplyBills/VendorCreditApplyBills.module';
 import { VendorCreditsRefundModule } from '../VendorCreditsRefund/VendorCreditsRefund.module';
 import { CreditNoteRefundsModule } from '../CreditNoteRefunds/CreditNoteRefunds.module';
@@ -231,6 +232,7 @@ import { AppThrottleModule } from './AppThrottle.module';
     CreditNotesModule,
     VendorCreditsModule,
     VendorCreditApplyBillsModule,
+    MonthlyPaymentsModule,
     VendorCreditsRefundModule,
     CreditNoteRefundsModule,
     CreditNotesApplyInvoiceModule,

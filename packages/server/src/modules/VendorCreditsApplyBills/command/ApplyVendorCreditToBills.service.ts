@@ -50,6 +50,7 @@ export class ApplyVendorCreditToBillsService {
   public applyVendorCreditToBills = async (
     vendorCreditId: number,
     applyCreditToBillsDTO: IVendorCreditApplyToInvoicesDTO,
+    transaction?: Knex.Transaction,
   ): Promise<void> => {
     // Saves vendor credit applied to bills under unit-of-work envirement.
     return this.uow.withTransaction(async (trx: Knex.Transaction) => {
@@ -74,7 +75,7 @@ export class ApplyVendorCreditToBillsService {
           vendorCreditAppliedBills,
         } as IVendorCreditApplyToBillsCreatedPayload,
       );
-    });
+    }, transaction);
   };
 
   /**
@@ -156,7 +157,7 @@ export class ApplyVendorCreditToBillsService {
    * @param {number} amount
    */
   private validateBillsRemainingAmount = (bills: Bill[], amount: number) => {
-    const invalidBills = bills.filter((bill) => bill.dueAmount < amount);
+    const invalidBills = bills.filter((bill) => bill.dueAmount + 1e-8 < amount);
     if (invalidBills.length > 0) {
       throw new ServiceError(ERRORS.BILLS_HAS_NO_REMAINING_AMOUNT);
     }

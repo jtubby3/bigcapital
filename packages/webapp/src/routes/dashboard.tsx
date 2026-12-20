@@ -1182,6 +1182,15 @@ export const getDashboardRoutes = () => [
 
   // Bills
   {
+    path: '/monthly-vendor-payments',
+    component: lazy(() => import('@/containers/Purchases/MonthlyPayments/MonthlyPayments')),
+    name: 'monthly-vendor-payments',
+    breadcrumb: 'Monthly vendor payments',
+    pageTitle: 'Monthly vendor payments',
+    defaultSearchResource: RESOURCES_TYPES.BILL,
+    subscriptionActive: [SUBSCRIPTION_TYPE.MAIN],
+  },
+  {
     path: '/bills/vendor-invoice-scans',
     component: lazy(() =>
       import('@/containers/Purchases/Bills/VendorInvoiceScans/VendorInvoiceScansPage').then(

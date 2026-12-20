@@ -188,7 +188,7 @@ export class BillPaymentValidators {
       const entryBill = storedBillsMap.get(entry.billId);
       const { dueAmount } = entryBill;
 
-      if (dueAmount < entry.paymentAmount) {
+      if (dueAmount + 1e-8 < entry.paymentAmount) {
         hasWrongPaymentAmount.push({ index, due_amount: dueAmount });
       }
     });

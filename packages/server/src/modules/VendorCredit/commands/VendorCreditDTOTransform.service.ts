@@ -99,7 +99,7 @@ export class VendorCreditDTOTransformService {
     vendorCredit: VendorCredit,
     amount: number,
   ) => {
-    if (vendorCredit.creditsRemaining < amount) {
+    if (vendorCredit.creditsRemaining + 1e-8 < amount) {
       throw new ServiceError(ERRORS.VENDOR_CREDIT_HAS_NO_REMAINING_AMOUNT);
     }
   };

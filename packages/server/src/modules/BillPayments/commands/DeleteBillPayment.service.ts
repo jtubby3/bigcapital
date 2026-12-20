@@ -1,3 +1,4 @@
+import { ConflictException } from '@nestjs/common';
 import { Knex } from 'knex';
 import { Inject, Injectable } from '@nestjs/common';
 import {
@@ -52,6 +53,9 @@ export class DeleteBillPayment {
     // Deletes the bill transactions with associated transactions under
     // unit-of-work environment.
     return this.uow.withTransaction(async (trx: Knex.Transaction) => {
+    if (await trx('monthly_vendor_payments').where({paymentId:billPaymentId}).first()) {
+      throw new ConflictException('This payment belongs to a settled monthly worksheet.');
+    }
       // Triggers `onBillPaymentDeleting` payload.
       await this.eventEmitter.emitAsync(events.billPayment.onDeleting, {
         oldBillPayment,

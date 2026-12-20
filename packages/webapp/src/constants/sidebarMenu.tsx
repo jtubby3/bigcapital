@@ -311,6 +311,15 @@ export const SidebarMenu: SidebarMenuItem[] = [
             type: ISidebarMenuItemType.Link,
           },
           {
+            text: 'Monthly vendor payments',
+            href: '/monthly-vendor-payments',
+            type: ISidebarMenuItemType.Link,
+            permission: {
+              subject: AbilitySubject.PaymentMade,
+              ability: PaymentMadeAction.View,
+            },
+          },
+          {
             text: <T id={'payments_made'} />,
             href: '/payments-made',
             type: ISidebarMenuItemType.Link,

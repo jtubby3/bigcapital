@@ -36,6 +36,7 @@ import { VendorCreditsModule } from '../VendorCredit/VendorCredits.module';
     ApplyVendorCreditSyncBillsSubscriber,
     ApplyVendorCreditSyncInvoicedSubscriber,
   ],
+  exports: [ApplyVendorCreditToBillsService],
   controllers: [VendorCreditApplyBillsController],
 })
 export class VendorCreditApplyBillsModule {}
