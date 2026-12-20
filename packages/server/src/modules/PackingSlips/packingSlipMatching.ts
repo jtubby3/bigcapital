@@ -546,18 +546,66 @@ interface Assessment {
   lines: boolean;
   complete: boolean;
   repeatedHeader: boolean;
+  addressBackup: boolean;
   uniqueReference: boolean;
   hasReference: boolean;
   date: boolean;
 }
 function assess(
-  e: Evidence,
+  source: Evidence,
   invoice: InvoiceCandidate,
   index: ReturnType<typeof candidateIndex>,
 ): Assessment {
   const reasons: string[] = [];
   const name = words(invoice.customerName);
   const address = destination(invoice.shippingAddress.split(/\r?\n/), name);
+  // A named contact may precede an exact account and full delivery address.
+  // Never discard a line belonging to another known customer.
+  const accountBlock = (field: Field): Field => {
+    const parts = field.parts.map(words);
+    if (
+      parts.length < 3 ||
+      parts[1] !== name ||
+      !distinctContact(parts[0]) ||
+      index.names.has(parts[0]) ||
+      field.valueConfidences[1] < CONFIDENCE ||
+      !distinctiveAddress(address) ||
+      destination(field.parts.slice(2), name) !== address
+    )
+      return field;
+    return {
+      ...field,
+      parts: field.parts.slice(1),
+      text: field.parts.slice(1).join(' '),
+      valueConfidences: field.valueConfidences.slice(1),
+      partConfidences: field.partConfidences.slice(1),
+      confidence: Math.min(
+        field.label.confidence,
+        ...field.valueConfidences.slice(1),
+      ),
+    };
+  };
+  const e = {
+    ...source,
+    billing: source.billing.map(accountBlock),
+    addresses: source.addresses.map(accountBlock),
+  };
+  const addressBackup =
+    distinctiveAddress(address) &&
+    index.addresses.get(address)?.size === 1 &&
+    index.invoiceDays.get(invoiceDayKey(invoice)) === 1 &&
+    e.addresses.some(
+      (field) =>
+        field.label.confidence >= CONFIDENCE &&
+        field.parts.some(
+          (part, start) =>
+            billingAddressLine.test(words(part)) &&
+            destination(field.parts.slice(start), name) === address &&
+            field.valueConfidences
+              .slice(start)
+              .every((value) => value >= CONFIDENCE),
+        ),
+    );
   const explicitCustomers = highValues(e.customers);
   const destinations = highValues(e.addresses);
   // Strong invoice number plus two exact account readings and a complete,
@@ -781,6 +829,7 @@ function assess(
     lines: itemCheck.lines,
     complete: itemCheck.complete,
     repeatedHeader: !!repeated,
+    addressBackup,
     uniqueReference,
     hasReference,
     date,
@@ -835,9 +884,10 @@ function checkItems(rows: Row[], invoice: InvoiceCandidate) {
     const last = row.lines[row.lines.length - 1];
     const columnQuantity =
       inTable &&
-      quantityColumn !== undefined &&
       row.lines.length > 1 &&
-      last.x >= quantityColumn - 0.04
+      (quantityColumn !== undefined
+        ? last.x >= quantityColumn - 0.04
+        : last.x > row.lines[0].x + 0.04)
         ? /^([+\-]?\d+(?:\.\d+)?)(?:\s+([a-z][a-z0-9 /]*))?$/i.exec(last.text)
         : null;
     const parsed = columnQuantity
@@ -1070,7 +1120,13 @@ function match(
       return review(
         'The printed invoice date conflicts with the saved invoice.',
       );
-    if (confidentNumbers.length !== 1 && !a.repeatedHeader)
+    const addressVerifiedNumber =
+      invoiceNumberConfidence >= NEAR_CONFIDENCE && a.addressBackup;
+    if (
+      confidentNumbers.length !== 1 &&
+      !a.repeatedHeader &&
+      !addressVerifiedNumber
+    )
       return review(
         'Printed invoice number is low confidence; explicit review is required.',
       );
@@ -1084,6 +1140,11 @@ function match(
       );
     return accept(a, 'invoice-number', [
       'Exact invoice number matched a unique invoice; no readable details conflict.',
+      ...(confidentNumbers.length !== 1 && addressVerifiedNumber
+        ? [
+            'A confidently read, unique full delivery address corroborated the borderline invoice number.',
+          ]
+        : []),
       ...(a.customerNameMatch ? ['Customer name also matched.'] : []),
       ...(independentlyRead?.get(pages[0].page) === a.invoice.id
         ? ['Both local OCR readers agreed on the exact invoice number.']

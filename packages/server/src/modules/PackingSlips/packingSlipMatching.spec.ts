@@ -1312,3 +1312,134 @@ describe('invoice-number OCR confidence', () => {
     ).toBeUndefined();
   });
 });
+
+describe('packing-slip parser regressions', () => {
+  const target = invoice({ referenceNo: '', shippingDate: '' });
+  const block = (numberConfidence = 0.99): ScanPage => ({
+    page: 1,
+    lines: [
+      ['PACKING SLIP', 0.05, 0.03, 0.99],
+      ['Invoice No: INV-00017/A', 0.65, 0.1, numberConfidence],
+      ['SHIP TO', 0.35, 0.1, 0.99],
+      ['Alex Smith', 0.35, 0.14, 0.99],
+      ['Orchard Market', 0.35, 0.18, 0.99],
+      ['18 Apple Road', 0.35, 0.22, 0.99],
+      ['Albany NY 12201', 0.35, 0.26, 0.99],
+    ].map(([text, x, y, confidence]) => ({
+      text: String(text),
+      x: Number(x),
+      y: Number(y),
+      confidence: Number(confidence),
+      width: 0.18,
+      height: 0.014,
+    })),
+  });
+  test('recognizes a contact above the matching account and full address in one delivery block', () => {
+    expect(matchSlip([block()], [target]).verified).toBe(true);
+  });
+  test.each(['19 Apple Road', 'Albany NY 12202'])(
+    'keeps a real delivery conflict: %s',
+    (text) => {
+      const scan = block();
+      scan.lines.find(
+        (l) =>
+          l.text ===
+          (text.startsWith('19') ? '18 Apple Road' : 'Albany NY 12201'),
+      ).text = text;
+      review([scan], [target]);
+    },
+  );
+  test('does not discard another known customer as a contact', () => {
+    const scan = block();
+    scan.lines.find((l) => l.text === 'Alex Smith').text = 'Ocean Bakery';
+    review(
+      [scan],
+      [
+        target,
+        invoice({
+          id: 2,
+          customerId: 20,
+          invoiceNo: 'OTHER',
+          customerName: 'Ocean Bakery',
+        }),
+      ],
+    );
+  });
+  test('uses a unique confidently read full address for a borderline exact invoice number', () => {
+    const scan = block(0.897);
+    scan.lines.find((l) => l.text === 'Alex Smith').text = 'Mr Alex Smith';
+    scan.lines.find((l) => l.text === 'Orchard Market').confidence = 0.7;
+    expect(matchSlip([scan], [target])).toMatchObject({
+      verified: true,
+      invoiceId: 1,
+      route: 'invoice-number',
+    });
+    expect(matchSlip([scan], [target]).invoiceNumberConfidence).toBe(0.897);
+  });
+  test.each([
+    'low number',
+    'uncertain address',
+    'partial address',
+    'shared address',
+    'conflicting customer',
+  ])('reviews address backup with %s', (problem) => {
+    const scan = block(0.897);
+    scan.lines.find((l) => l.text === 'Alex Smith').text = 'Mr Alex Smith';
+    scan.lines.find((l) => l.text === 'Orchard Market').confidence = 0.7;
+    const candidates = [target];
+    if (problem === 'low number')
+      scan.lines.find((l) => l.text.startsWith('Invoice')).confidence = 0.87;
+    if (problem === 'uncertain address')
+      scan.lines.find((l) => l.text === '18 Apple Road').confidence = 0.89;
+    if (problem === 'partial address')
+      scan.lines = scan.lines.filter((l) => l.text !== 'Albany NY 12201');
+    if (problem === 'shared address')
+      candidates.push(
+        invoice({
+          id: 2,
+          customerId: 20,
+          invoiceNo: 'OTHER',
+          customerName: 'Ocean Bakery',
+        }),
+      );
+    if (problem === 'conflicting customer')
+      scan.lines.push({
+        ...scan.lines[0],
+        text: 'Customer: Ocean Bakery',
+        y: 0.35,
+      });
+    review([scan], candidates);
+  });
+  test.each([14, 15])(
+    'reads the separate quantity column when its heading is missing: %s',
+    (quantity) => {
+      const scan = primary();
+      const line = (text: string, x: number, y: number) => ({
+        ...scan.lines[0],
+        text,
+        x,
+        y,
+        width: 0.15,
+        height: 0.014,
+      });
+      scan.lines.push(
+        line('DESCRIPTION', 0.35, 0.4),
+        line('Tray 5-Comp', 0.08, 0.45),
+        line('Tray 5 Comp 250cs', 0.35, 0.45),
+        line(String(quantity), 0.88, 0.45),
+      );
+      const candidate = invoice({
+        entries: [
+          {
+            code: 'TRAY',
+            name: 'Tray 5-Comp',
+            description: 'Tray 5 Comp 250cs',
+            quantity: 14,
+            unit: 'piece',
+          },
+        ],
+      });
+      expect(matchSlip([scan], [candidate]).verified).toBe(quantity === 14);
+    },
+  );
+});
