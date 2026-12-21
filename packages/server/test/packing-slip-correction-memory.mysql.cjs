@@ -281,6 +281,84 @@ async function validateCorrectionMemory(connection) {
     await service.regroup(2, [[1]], [{ id: 2, version: 5 }]);
     assert.equal((await store.context()).memories.length, 0);
     checked('regroup revokes superseded source memory atomically');
+    await fixture(100);
+    await confirm(100, ['customer:ORCHARD MARKCT']);
+    await fixture(102);
+    await confirm(102, ['customer:ORCHARD MARKCT']);
+    assert.equal(
+      (await store.list())[0].sourceSlipId,
+      100,
+      'A live first source remains the owner',
+    );
+    checked('explicit repeated learning retains a live first source');
+    const orphan = (await store.list())[0];
+    await db('document_links')
+      .where({
+        documentId: (await db('packing_scan_slips').where({ id: 100 }).first())
+          .documentId,
+      })
+      .delete();
+    await fixture(101);
+    await confirm(101, ['customer:ORCHARD MARKCT']);
+    assert.ok(
+      (await store.context()).memories.some(
+        (memory) => memory.sourceSlipId === 101,
+      ),
+      'A new reviewed source must replace unusable memory after generic unlink',
+    );
+    assert.ok(
+      (await db('packing_slip_corrections').where({ id: orphan.id }).first())
+        .revokedAt,
+    );
+    checked(
+      'remembering again replaces an unusable source while retaining its audit history',
+    );
+    await store.forget((await store.list())[0].id);
+    await fixture(200);
+    await confirm(200);
+    await fixture(201);
+    await confirm(201);
+    await db.transaction(
+      async (trx) => {
+        await trx('packing_slip_corrections').select('id'); // Establish an older repeatable-read snapshot.
+        await db.transaction((other) =>
+          store.remember(
+            [makePage()],
+            invoice,
+            ['customer:ORCHARD MARKCT'],
+            201,
+            3,
+            other,
+          ),
+        );
+        await db('document_links')
+          .where({
+            documentId: (
+              await db('packing_scan_slips').where({ id: 201 }).first()
+            ).documentId,
+          })
+          .delete();
+        await store.remember(
+          [makePage()],
+          invoice,
+          ['customer:ORCHARD MARKCT'],
+          200,
+          3,
+          trx,
+        );
+        assert.ok(
+          (await store.context(trx, true)).memories.some(
+            (memory) => memory.sourceSlipId === 200,
+          ),
+          'Current lookup must see and replace an orphan committed after the transaction snapshot',
+        );
+      },
+      { isolationLevel: 'repeatable read' },
+    );
+    checked(
+      'current locking lookup replaces a newer orphan despite an older transaction snapshot',
+    );
+
     await req(
       'database/tenant/migrations/20261220160000_create_packing_slip_corrections.js',
     ).down(db);

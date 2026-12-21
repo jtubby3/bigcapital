@@ -115,6 +115,18 @@ export class PackingSlipCorrectionsService {
           ]),
         )
         .digest('hex');
+      const existing = await trx(TABLE).where({ activeKey }).forShare().first();
+      if (
+        existing &&
+        !(await this.context(trx, true)).memories.some(
+          (memory) => memory.id === existing.id,
+        )
+      ) {
+        // A generic attachment removal can leave an audited but unusable rule.
+        await trx(TABLE)
+          .where({ id: existing.id, activeKey })
+          .update({ revokedAt: trx.fn.now(), activeKey: null });
+      }
       await trx(TABLE)
         .insert({
           kind: option.kind,
