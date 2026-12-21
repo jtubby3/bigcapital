@@ -29,6 +29,7 @@ import { OptionKind, Review, Scan, ScanFileInput, VendorScanProgress } from './v
 import { emptyReview, normalizeReview } from './vendorScanReview';
 import { lineConfidence, reconcileInvoice, verifiedMatchIndexes } from './vendorScanAccounting';
 import { descriptionWords, rankItemSuggestions } from './vendorScanSuggestions';
+import { learningEvents } from './vendorScanLearning';
 
 export const VENDOR_SCAN_QUEUE = 'vendor-invoice-scan';
 export const VENDOR_SCAN_MAX_FILES = 10;
@@ -453,6 +454,10 @@ export class VendorInvoiceScanService {
           casesPerUnit: line.casesPerUnit, userId: this.cls.get('userId'),
         }).onConflict(['vendorId', 'codeHash']).merge();
       }
+      // History records decisions only. Remember remains the sole opt-in for
+      // changing the operational vendor mapping used by future scans.
+      const events = learningEvents(id, version + 1, this.cls.get('userId'), original, review);
+      if (events.length) await trx('vendor_invoice_learning').insert(events);
       await trx(SCANS).where({ id }).update({ review: JSON.stringify(review), version: version + 1 });
     });
     return this.get(id);
@@ -486,20 +491,32 @@ export class VendorInvoiceScanService {
     return query;
   }
 
-  async suggestions(id: number, code: string, description: string) {
+  async suggestions(id: number, code: string, description: string, pack = '', billingUnit = '', vendor?: string) {
     await this.access();
-    if ((await this.row(id)).status !== 'review') return [];
+    const scan = await this.row(id);
+    if (scan.status !== 'review') return [];
+    const context = {
+      vendorId: vendor === undefined ? this.review(scan).vendorId :
+        typeof vendor === 'string' && /^\d{1,10}$/.test(vendor) ? Number(vendor) : null,
+      pack: typeof pack === 'string' ? pack.trim().slice(0,250) : '',
+      billingUnit: typeof billingUnit === 'string' ? billingUnit.trim().toUpperCase().slice(0,30) : '',
+    };
     const itemCode = typeof code === 'string' ? code.trim().slice(0, 120) : '';
     const itemDescription = typeof description === 'string' ? description.trim().slice(0, 1000) : '';
     const catalog = () => this.db()('items')
       .where({ type: 'inventory', purchasable: true, active: true })
       .select('id', 'name', 'code', { description: 'purchaseDescription' });
     const descriptionMatch = 'LOWER(??) LIKE ? OR LOWER(??) LIKE ?';
-    const terms = descriptionWords(itemDescription)
+    const terms = descriptionWords(itemDescription.replace(/\b(tea|soup)spoons?\b/gi, '$& $1 spoon'))
       .sort((a, b) => b.length - a.length)
       .slice(0, 8)
       .map(word => ['name', `%${word}%`, 'purchaseDescription', `%${word}%`]);
-    const [byCode, byDescription] = await Promise.all([
+    // Bound work per request. Refit on recent decisions in this tenant, so
+    // saved corrections are available without a separate training service.
+    const [history, byCode, byDescription] = await Promise.all([
+      this.db()('vendor_invoice_learning')
+        .select('vendorId','code','description','itemId','pack','billingUnit','previousCode','previousItemId')
+        .orderBy('id', 'desc').limit(1500),
       itemCode ? catalog().where(builder => {
         builder.where({ code: itemCode });
         if (/[0o]/i.test(itemCode)) {
@@ -518,7 +535,13 @@ export class VendorInvoiceScanService {
         .orderBy('id').limit(250) : [],
     ]);
     const items = new Map([...byCode, ...byDescription].map(item => [item.id, item]));
-    return rankItemSuggestions([...items.values()], itemCode, itemDescription);
+    // A vendor alias may share no words at all with the inventory name.
+    // Resolve it through the same active/purchasable catalog filter.
+    const missing = [...new Set<number>(history.map(e => e.itemId))].filter(itemId => !items.has(itemId));
+    if (missing.length) {
+      for (const item of await catalog().whereIn('id', missing).limit(missing.length)) items.set(item.id,item);
+    }
+    return rankItemSuggestions([...items.values()], itemCode, itemDescription, history, context);
   }
 
   async preview(id: number) {
