@@ -1443,3 +1443,250 @@ describe('packing-slip parser regressions', () => {
     },
   );
 });
+
+describe('explicit customer and address correction memory', () => {
+  const target = invoice();
+  const memory = {
+    id: 5,
+    kind: 'customer',
+    observed: 'Orchard Markct',
+    corrected: 'Orchard Market',
+    customerId: target.customerId,
+    customerName: target.customerName,
+    shippingAddress: target.shippingAddress,
+    sourceSlipId: 17,
+  };
+  const run = (
+    scan = primary(target.invoiceNo, memory.observed),
+    memories = [memory],
+    candidates = [target],
+  ) =>
+    (matchSlip as any)([scan], candidates, {
+      memories,
+      knownCustomerNames: candidates.map((c) => c.customerName),
+    });
+  test('reuses a reviewed customer spelling with an independent exact invoice number', () => {
+    const scan = primary(target.invoiceNo, memory.observed);
+    expect(run(scan)).toMatchObject({
+      verified: true,
+      invoiceId: 1,
+      correctionMemoryIds: [5],
+      invoiceNumberConfidence: 0.99,
+    });
+    expect(scan.lines[2].text).toContain(memory.observed);
+  });
+  test('does not teach itself from an ordinary successful match', () => {
+    expect(run(undefined, []).verified).toBe(false);
+  });
+  test.each([
+    'changed customer',
+    'changed address',
+    'ambiguous',
+    'known customer',
+    'low number',
+    'wrong number',
+    'wrong street',
+  ])('does not hide %s using memory', (scenario) => {
+    const scan = primary(target.invoiceNo, memory.observed);
+    let memories = [memory],
+      candidates = [target];
+    if (scenario === 'changed customer')
+      candidates = [{ ...target, customerName: 'Orchard Market New' }];
+    if (scenario === 'changed address')
+      candidates = [
+        { ...target, shippingAddress: '19 Apple Road Albany NY 12201' },
+      ];
+    if (scenario === 'ambiguous')
+      memories = [memory, { ...memory, id: 6, customerId: 20 }];
+    if (scenario === 'known customer')
+      candidates.push(
+        invoice({
+          id: 20,
+          customerId: 20,
+          invoiceNo: 'OTHER',
+          customerName: memory.observed,
+        }),
+      );
+    if (scenario === 'low number') scan.lines[1].confidence = 0.7;
+    if (scenario === 'wrong number')
+      scan.lines[1].text = 'Invoice No: DIFFERENT';
+    if (scenario === 'wrong street')
+      scan.lines.push({
+        ...scan.lines[0],
+        text: 'Ship to: 90 Ocean Road',
+        y: 0.7,
+      });
+    expect(run(scan, memories, candidates).verified).toBe(false);
+  });
+  test('remembers address wording without changing street or ZIP digits', () => {
+    const scan = primary();
+    scan.lines.push({
+      ...scan.lines[0],
+      text: 'Ship to: 18 Apple Rd Albany NY 12201',
+      y: 0.7,
+    });
+    const correction = {
+      ...memory,
+      kind: 'address',
+      observed: '18 Apple Rd Albany NY 12201',
+      corrected: target.shippingAddress,
+    };
+    expect(run(scan, [correction])).toMatchObject({
+      verified: true,
+      correctionMemoryIds: [5],
+    });
+    expect(
+      run(scan, [{ ...correction, observed: '19 Apple Rd Albany NY 12201' }])
+        .verified,
+    ).toBe(false);
+  });
+  test('never reuses an address correction with different digits', () => {
+    const scan = primary();
+    scan.lines.push({
+      ...scan.lines[0],
+      text: 'Ship to: 19 Apple Rd Albany NY 12201',
+      y: 0.7,
+    });
+    expect(
+      run(scan, [
+        {
+          ...memory,
+          kind: 'address',
+          observed: '19 Apple Rd Albany NY 12201',
+          corrected: target.shippingAddress,
+        },
+      ]).verified,
+    ).toBe(false);
+  });
+});
+
+describe('specific packing-slip review explanations', () => {
+  test('shows the printed and saved customer directly on a conflicting row', () => {
+    const result = matchSlip(
+      [primary('INV-00017/A', 'Ocean Bakery')],
+      [invoice()],
+    );
+    expect(result.reasons.join(' ')).toContain('Ocean Bakery');
+    expect(result.reasons.join(' ')).toContain('Orchard Market');
+  });
+  test('shows the actual address difference directly on the row', () => {
+    const scan = primary();
+    scan.lines.push({
+      ...scan.lines[0],
+      text: 'Ship to: 90 Ocean Road',
+      y: 0.7,
+    });
+    const result = matchSlip([scan], [invoice()]);
+    expect(result.reasons.join(' ')).toContain('90 Ocean Road');
+    expect(result.reasons.join(' ')).toContain('18 Apple Road');
+  });
+  test('shows the actual number reading and threshold for a confidence hold', () => {
+    const scan = primary();
+    scan.lines[1].confidence = 0.897;
+    expect(matchSlip([scan], [invoice()]).reasons.join(' ')).toMatch(
+      /89\.7%.*90(?:\.0)?%/,
+    );
+  });
+  test('compares excessive shipped quantity with the saved invoice line', () => {
+    const scan = primary();
+    scan.lines.push({ ...scan.lines[0], text: 'APL-RED 15 case', y: 0.7 });
+    const result = matchSlip([scan], [invoice()]);
+    expect(result.reasons.join(' ')).toMatch(/APL-RED.*15.*12/);
+  });
+  test('explains conflicting units without assuming a conversion', () => {
+    const scan = primary();
+    scan.lines.push({ ...scan.lines[0], text: 'APL-RED 2 piece', y: 0.7 });
+    expect(matchSlip([scan], [invoice()]).reasons.join(' ')).toMatch(
+      /piece.*case/,
+    );
+  });
+  test('an arbitrary same-number street change cannot be remembered', () => {
+    const target = invoice({ shippingAddress: '18 East Road Albany NY 12201' });
+    const scan = primary();
+    scan.lines.push({
+      ...scan.lines[0],
+      text: 'Ship to: 18 West Road Albany NY 12201',
+      y: 0.7,
+    });
+    const memory = {
+      id: 2,
+      kind: 'address',
+      observed: '18 West Road Albany NY 12201',
+      corrected: target.shippingAddress,
+      customerId: target.customerId,
+      customerName: target.customerName,
+      shippingAddress: target.shippingAddress,
+      sourceSlipId: 1,
+    };
+    expect(
+      (matchSlip as any)([scan], [target], {
+        memories: [memory],
+        knownCustomerNames: [],
+      }).verified,
+    ).toBe(false);
+  });
+});
+
+test('a remembered customer alias cannot rewrite a city inside the delivery address', () => {
+  const target = invoice({
+    invoiceNo: '17',
+    shippingAddress: '18 Apple Road Albany NY 12201',
+  });
+  const scan = page([
+    'PACKING SLIP',
+    'Invoice No: 17',
+    'Ship to: Orchard Market',
+    '18 Apple Road',
+    'Buffalo NY',
+    '12201',
+  ]);
+  const memory = {
+    id: 7,
+    kind: 'customer',
+    observed: 'Buffalo NY',
+    corrected: target.customerName,
+    customerId: target.customerId,
+    customerName: target.customerName,
+    shippingAddress: target.shippingAddress,
+    sourceSlipId: 1,
+  };
+  expect(
+    matchSlip([scan], [target], {
+      memories: [memory as any],
+      knownCustomerNames: [],
+    }).verified,
+  ).toBe(false);
+});
+
+test('customer memory cannot enable fallback over a different printed invoice number', () => {
+  const target = invoice();
+  const scan = fallback(['Invoice No: WRONG']);
+  scan.lines[1].text = 'Customer: Orchard Markct';
+  const memory = {
+    id: 1,
+    kind: 'customer',
+    observed: 'Orchard Markct',
+    corrected: target.customerName,
+    customerId: target.customerId,
+    customerName: target.customerName,
+    shippingAddress: target.shippingAddress,
+    sourceSlipId: 1,
+  };
+  expect(
+    matchSlip([scan], [target], {
+      memories: [memory as any],
+      knownCustomerNames: [],
+    }).verified,
+  ).toBe(false);
+});
+test('invoice date review shows the printed and saved dates', () => {
+  const scan = primary();
+  scan.lines.push({
+    ...scan.lines[0],
+    text: 'Invoice date: 2026-11-09',
+    y: 0.7,
+  });
+  const reasons = matchSlip([scan], [invoice()]).reasons.join(' ');
+  expect(reasons).toContain('2026-11-09');
+  expect(reasons).toContain('2026-11-10');
+});

@@ -13,6 +13,19 @@ jobs:
   verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    services:
+      correction-mysql:
+        image: mariadb:11.4
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: "1"
+          MARIADB_DATABASE: packing_correction_test
+        ports:
+          - 3307:3306
+        options: >-
+          --health-cmd "mariadb-admin ping --host=127.0.0.1 -uroot"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -31,13 +44,18 @@ jobs:
       - name: Typecheck frontend
         run: pnpm --filter @bigcapital/webapp run typecheck
       - name: Packing-slip UI interaction checks
-        run: node packages/webapp/src/containers/Sales/Invoices/PackingSlips/PackingSlipsPage.selfcheck.cjs
+        run: node packages/webapp/src/containers/Sales/Invoices/PackingSlips/PackingSlipsPage.selfcheck.cjs && node packages/webapp/src/containers/Sales/Invoices/PackingSlips/PackingSlipCorrectionMemory.selfcheck.cjs
       - name: Invoice opening focus checks
         run: node packages/webapp/src/containers/Sales/Invoices/InvoiceForm/InvoiceItemsEntriesEditorField.selfcheck.cjs
       - name: Customer control and attachment checks
         run: node --test packages/webapp/src/containers/Customers/CustomersLanding/customerListControls.test.cjs packages/webapp/src/containers/Customers/CustomerForm/customerAttachmentKeys.test.cjs packages/webapp/src/containers/Attachments/attachmentUpload.test.cjs
       - name: Server tests
         run: pnpm --filter @bigcapital/server exec jest --runInBand
+      - name: Packing-slip correction memory SQL lifecycle
+        run: node packages/server/test/packing-slip-correction-memory.mysql.cjs
+        env:
+          PACKING_CORRECTION_TEST_MYSQL_HOST: 127.0.0.1
+          PACKING_CORRECTION_TEST_MYSQL_PORT: "3307"
       - name: Shared financial/PDF tests
         run: node --test shared/bigcapital-utils/test/*.test.cjs shared/pdf-templates/test/*.test.cjs
       - name: Linux scanner tests and synthetic command smoke test

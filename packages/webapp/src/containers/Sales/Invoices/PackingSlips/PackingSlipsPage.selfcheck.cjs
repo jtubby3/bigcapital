@@ -88,6 +88,7 @@ function mount(query = {}, props = {}) {
     Callout: 'callout',
     SourcePage: 'source-page',
     Evidence: 'evidence',
+    CorrectionChoices: 'correction-choices',
     InputGroup: 'input',
     Spinner: 'spinner',
   };
@@ -144,6 +145,25 @@ const confirm = (tree) =>
     ],
     'Review shortcut uses explicit manual confirmation with current fingerprint',
   );
+
+  const learning = mount();
+  const choices = nodes(learning.render()).find(
+    (node) => node.type === 'correction-choices',
+  );
+  assert.ok(choices, 'Manual review offers explicit correction choices');
+  choices.props.onChange(['customer:EXAMPLE CUST0MER']);
+  await confirm(learning.render()).props.onClick();
+  assert.deepEqual(learning.posts[0][1].rememberCorrections, [
+    'customer:EXAMPLE CUST0MER',
+  ]);
+  const changedLearning = mount();
+  nodes(changedLearning.render())
+    .find((node) => node.type === 'correction-choices')
+    .props.onChange(['customer:OLD']);
+  nodes(changedLearning.render())
+    .find((node) => node.type === 'input')
+    .props.onChange({ target: { value: 'different invoice' } });
+  assert.equal(confirm(changedLearning.render()).props.disabled, true);
 
   for (const query of [
     { isFetchedAfterMount: false },

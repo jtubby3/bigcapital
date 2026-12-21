@@ -1,4 +1,11 @@
 import {
+  CorrectionContext,
+  CorrectionOption,
+  correctionOptions,
+  correctionWords,
+  correctionResolver,
+} from './packingSlipCorrections';
+import {
   InvoiceCandidate,
   MatchResult,
   PaddleHeaderRead,
@@ -394,7 +401,10 @@ function destination(parts: string[], name: string): string {
 const invoiceDayKey = (invoice: InvoiceCandidate) =>
   JSON.stringify([invoice.customerId, dateKey(invoice.invoiceDate)]);
 
-function candidateIndex(invoices: InvoiceCandidate[]) {
+function candidateIndex(
+  invoices: InvoiceCandidate[],
+  corrections: CorrectionContext = { memories: [], knownCustomerNames: [] },
+) {
   const names = new Map<string, Set<number>>();
   const addresses = new Map<string, Set<number>>();
   const references = new Map<string, number>();
@@ -426,7 +436,24 @@ function candidateIndex(invoices: InvoiceCandidate[]) {
       map.set(key, (map.get(key) || 0) + 1);
     }
   }
-  return { names, addresses, references, tracking, invoiceDays };
+  const context = {
+    ...corrections,
+    knownCustomerNames: [
+      ...new Set([
+        ...corrections.knownCustomerNames,
+        ...invoices.map((i) => i.customerName),
+      ]),
+    ],
+  };
+  return {
+    names,
+    addresses,
+    references,
+    tracking,
+    invoiceDays,
+    corrections: context,
+    correctionsFor: correctionResolver(context),
+  };
 }
 
 // Two independent columns can resolve a wrapped account name and borderline
@@ -547,6 +574,8 @@ interface Assessment {
   complete: boolean;
   repeatedHeader: boolean;
   addressBackup: boolean;
+  correctionMemoryIds: number[];
+  conflicts: string[];
   uniqueReference: boolean;
   hasReference: boolean;
   date: boolean;
@@ -557,8 +586,128 @@ function assess(
   index: ReturnType<typeof candidateIndex>,
 ): Assessment {
   const reasons: string[] = [];
+  const conflicts: string[] = [];
   const name = words(invoice.customerName);
   const address = destination(invoice.shippingAddress.split(/\r?\n/), name);
+  const rememberedIds: number[] = [];
+  const rawExactNumber =
+    highValues(source.numbers, numberKey).length === 1 &&
+    highValues(source.numbers, numberKey)[0] === numberKey(invoice.invoiceNo) &&
+    index.corrections &&
+    index.corrections.memories.length > 0;
+  const rawAddress =
+    distinctiveAddress(address) &&
+    index.addresses.get(address)?.size === 1 &&
+    source.addresses.some(
+      (field) =>
+        field.label.confidence >= CONFIDENCE &&
+        field.parts.some(
+          (part, start) =>
+            billingAddressLine.test(words(part)) &&
+            destination(field.parts.slice(start), name) === address &&
+            field.valueConfidences
+              .slice(start)
+              .every((confidence) => confidence >= CONFIDENCE),
+        ),
+    );
+  const printedNumberDisagrees = source.numbers.some(
+    (field) =>
+      numberKey(field.text) &&
+      numberKey(field.text) !== numberKey(invoice.invoiceNo),
+  );
+  const memory = index
+    .correctionsFor(invoice)
+    .filter(
+      (correction) =>
+        !printedNumberDisagrees &&
+        (rawExactNumber || (correction.kind === 'customer' && rawAddress)),
+    );
+  const remember = (field: Field, kind: 'customer' | 'address'): Field => {
+    for (const correction of memory.filter((m) => m.kind === kind)) {
+      if (kind === 'customer') {
+        const explicit = customerLabel.test(field.label.text);
+        const at = explicit
+          ? 0
+          : attentionLine.test(words(field.parts[0] || ''))
+            ? 1
+            : 0;
+        const firstAddress = field.parts.findIndex((part) =>
+          billingAddressLine.test(words(part)),
+        );
+        if (!explicit && firstAddress >= 0 && at >= firstAddress) continue;
+        const observed = explicit ? field.text : field.parts[at];
+        if (
+          !observed ||
+          correctionWords(observed) !== correctionWords(correction.observed)
+        )
+          continue;
+        if (explicit) {
+          rememberedIds.push(correction.id);
+          return {
+            ...field,
+            parts: [correction.corrected],
+            text: correction.corrected,
+            valueConfidences: [Math.min(...field.valueConfidences)],
+            partConfidences: [Math.min(...field.partConfidences)],
+          };
+        }
+        const parts = [...field.parts];
+        parts[at] = correction.corrected;
+        // A remembered contact and the following account can identify the same customer.
+        const duplicate = at === 0 && parts[1] && words(parts[1]) === name;
+        if (duplicate) parts.splice(1, 1);
+        rememberedIds.push(correction.id);
+        return {
+          ...field,
+          parts,
+          text: parts.join(' '),
+          valueConfidences: duplicate
+            ? field.valueConfidences.filter((_, i) => i !== 1)
+            : field.valueConfidences,
+          partConfidences: duplicate
+            ? field.partConfidences.filter((_, i) => i !== 1)
+            : field.partConfidences,
+        };
+      }
+      const start = field.parts.findIndex(
+        (part, start) =>
+          billingAddressLine.test(words(part)) &&
+          correctionWords(field.parts.slice(start).join(' ')) ===
+            correctionWords(correction.observed),
+      );
+      if (start === -1) continue;
+      const confidence = Math.min(...field.valueConfidences.slice(start));
+      rememberedIds.push(correction.id);
+      return {
+        ...field,
+        parts: [...field.parts.slice(0, start), correction.corrected],
+        text: [...field.parts.slice(0, start), correction.corrected].join(' '),
+        valueConfidences: [
+          ...field.valueConfidences.slice(0, start),
+          confidence,
+        ],
+        partConfidences: [
+          ...field.partConfidences.slice(0, start),
+          Math.min(field.label.confidence, confidence),
+        ],
+      };
+    }
+    return field;
+  };
+  source = {
+    ...source,
+    customers: source.customers.map((f) => remember(f, 'customer')),
+    billing: source.billing.map((f) => remember(f, 'customer')),
+    addresses: source.addresses.map((f) =>
+      remember(remember(f, 'customer'), 'address'),
+    ),
+  };
+  for (const id of new Set(rememberedIds)) {
+    const correction = memory.find((m) => m.id === id)!;
+    reasons.push(
+      `Remembered ${correction.kind === 'customer' ? 'customer' : 'delivery address'} wording: “${correction.observed}” means “${correction.corrected}”.`,
+    );
+  }
   // A named contact may precede an exact account and full delivery address.
   // Never discard a line belonging to another known customer.
   const accountBlock = (field: Field): Field => {
@@ -687,8 +836,12 @@ function assess(
       !(' ' + address + ' ').includes(' ' + account + ' ') &&
       !billingAddressLine.test(accountAddress) &&
       !/\b[A-Z]{2} \d{5}\b/.test(accountAddress)
-    )
+    ) {
+      conflicts.push(
+        `Delivery recipient conflicts: scanned “${field.parts[0]}”; invoice customer “${invoice.customerName}”.`,
+      );
       return true;
+    }
     if (!address) return false;
     return field.parts.some((part, index) => {
       if (field.valueConfidences[index] < CONFIDENCE) return false;
@@ -705,9 +858,27 @@ function assess(
         (' ' + name + ' ').includes(' ' + value + ' ')
       )
         return false;
-      return !(' ' + address + ' ').includes(' ' + value + ' ');
+      const different = !(' ' + address + ' ').includes(' ' + value + ' ');
+      if (different)
+        conflicts.push(
+          `Delivery address conflicts: scanned “${field.parts.join(', ')}”; invoice “${invoice.shippingAddress.replace(/\r?\n/g, ', ')}”.`,
+        );
+      return different;
     });
   });
+  if (customerConflict) {
+    const scanned = [
+      ...e.customers
+        .filter((field) => field.confidence >= CONFIDENCE)
+        .map((field) => field.text),
+      ...[...e.billing, ...e.addresses]
+        .filter((field) => recipient(field) && recipient(field) !== name)
+        .map((field) => field.parts[0]),
+    ];
+    conflicts.push(
+      `Customer conflicts: scanned “${unique(scanned).join(' / ')}”; invoice “${invoice.customerName}”.`,
+    );
+  }
   const uncertain = [
     ...e.customers,
     ...e.addresses,
@@ -745,6 +916,10 @@ function assess(
     dateValues[0] === dateKey(invoice.shippingDate);
   if (dateValues.length && !date) {
     blockingConflict = true;
+    if (dateKey(invoice.shippingDate))
+      conflicts.push(
+        `Delivery date conflicts: scanned “${highValues(e.dates, (value) => value).join(' / ')}”; invoice “${invoice.shippingDate}”.`,
+      );
     reasons.push(
       dateKey(invoice.shippingDate)
         ? 'Explicit delivery date conflicts or is unreadable.'
@@ -766,6 +941,10 @@ function assess(
     for (const value of values) {
       if (value !== numberKey(invoice[key])) {
         blockingConflict = true;
+        if (numberKey(invoice[key]))
+          conflicts.push(
+            `${key === 'referenceNo' ? 'Reference' : 'Tracking number'} conflicts: scanned “${value}”; invoice “${invoice[key]}”.`,
+          );
         reasons.push(
           numberKey(invoice[key])
             ? `${key} conflicts: ${value}.`
@@ -785,12 +964,14 @@ function assess(
   if (!hasReference) reasons.push('Secondary reference missing.');
   const itemCheck = checkItems(e.rows, invoice);
   blockingConflict ||= itemCheck.conflict;
-  reasons.push(...itemCheck.reasons);
+  conflicts.push(...itemCheck.details);
+  reasons.push(...itemCheck.reasons, ...conflicts);
   if (!invoice.eligible)
     reasons.push('Invoice is not eligible (draft, deleted or unavailable).');
   return {
     invoice,
     reasons,
+    conflicts,
     score:
       (customer ? 4 : 0) +
       (addressMatch ? 3 : 0) +
@@ -830,6 +1011,7 @@ function assess(
     complete: itemCheck.complete,
     repeatedHeader: !!repeated,
     addressBackup,
+    correctionMemoryIds: [...new Set(rememberedIds)],
     uniqueReference,
     hasReference,
     date,
@@ -837,6 +1019,7 @@ function assess(
 }
 
 function checkItems(rows: Row[], invoice: InvoiceCandidate) {
+  const details: string[] = [];
   const printedQuantities = new Map<number, number>();
   const totals = new Map<number, number>();
   let unsafe = false;
@@ -922,6 +1105,14 @@ function checkItems(rows: Row[], invoice: InvoiceCandidate) {
     if (!inTable && !possibleItem && !parsed[3]) continue;
     if (matches.length !== 1 || confidence < CONFIDENCE) {
       unsafe = true;
+      if (
+        matches.length === 0 &&
+        confidence >= CONFIDENCE &&
+        (endsInUnit || inTable)
+      )
+        details.push(
+          `Item conflicts: scanned “${parsed[1]}” has no matching invoice line.`,
+        );
       conflict ||=
         matches.length === 0 &&
         confidence >= CONFIDENCE &&
@@ -950,6 +1141,14 @@ function checkItems(rows: Row[], invoice: InvoiceCandidate) {
       !Number.isFinite(quantity)
     ) {
       unsafe = true;
+      if (unit && parsed[3] && numberKey(parsed[3]) !== unit)
+        details.push(
+          `Item ${invoice.entries[index].code || invoice.entries[index].name}: scanned unit “${parsed[3]}”; invoice unit “${invoice.entries[index].unit}”. No conversion was assumed.`,
+        );
+      if (quantity <= 0)
+        details.push(
+          `Item ${invoice.entries[index].code || invoice.entries[index].name}: scanned quantity ${quantity} must be positive.`,
+        );
       conflict ||=
         quantity <= 0 ||
         Boolean(unit && parsed[3] && numberKey(parsed[3]) !== unit);
@@ -982,7 +1181,14 @@ function checkItems(rows: Row[], invoice: InvoiceCandidate) {
   const shipped = new Map(totals);
   for (const [index, quantity] of printedQuantities)
     shipped.set(index, (shipped.get(index) || 0) + quantity);
+  for (const [index, quantity] of shipped) {
+    if (quantity > invoice.entries[index].quantity)
+      details.push(
+        `Item ${invoice.entries[index].code || invoice.entries[index].name}: scanned shipped quantity ${quantity}; invoice quantity ${invoice.entries[index].quantity}.`,
+      );
+  }
   return {
+    details,
     lines,
     complete,
     conflict,
@@ -1044,11 +1250,11 @@ function match(
       reasons: a.reasons,
     }));
   const reasons = [...evidence.reasons];
-  const review = (reason: string): MatchResult => ({
+  const review = (reason: string, details: string[] = []): MatchResult => ({
     verified: false,
     invoiceNumberConfidence,
     route: 'review',
-    reasons: [...reasons, reason],
+    reasons: [...reasons, reason, ...unique(details)],
     candidates,
   });
   const accept = (
@@ -1059,6 +1265,9 @@ function match(
     verified: true,
     invoiceNumberConfidence,
     invoiceId: a.invoice.id,
+    ...(a.correctionMemoryIds.length && {
+      correctionMemoryIds: a.correctionMemoryIds,
+    }),
     route,
     reasons: [
       ...reasons.filter(
@@ -1119,6 +1328,15 @@ function match(
     if (invoiceDate?.conflict)
       return review(
         'The printed invoice date conflicts with the saved invoice.',
+        [
+          `Invoice date conflicts: scanned “${invoiceDateLines(
+            evidence,
+            evidence.numbers[0].label,
+          )
+            .filter((line) => line.confidence >= NEAR_CONFIDENCE)
+            .map((line) => line.text.replace(printedInvoiceDate, '').trim())
+            .join(' / ')}”; invoice “${a.invoice.invoiceDate}”.`,
+        ],
       );
     const addressVerifiedNumber =
       invoiceNumberConfidence >= NEAR_CONFIDENCE && a.addressBackup;
@@ -1128,11 +1346,13 @@ function match(
       !addressVerifiedNumber
     )
       return review(
-        'Printed invoice number is low confidence; explicit review is required.',
+        `Printed invoice number reading is ${((invoiceNumberConfidence ?? 0) * 100).toFixed(1)}%; direct verification needs 90% or independent delivery verification. Review the original number.`,
+        a.conflicts,
       );
     if (a.explicitConflict)
       return review(
         'Printed details conflict with the invoice; fallback is blocked. Review before attaching.',
+        a.conflicts,
       );
     if (!a.invoice.eligible)
       return review(
@@ -1538,8 +1758,9 @@ export function mergePaddleRecovery(
 export function matchSlip(
   pages: ScanPage[],
   invoices: InvoiceCandidate[],
+  corrections?: CorrectionContext,
 ): MatchResult {
-  return match(pages, invoices, candidateIndex(invoices));
+  return match(pages, invoices, candidateIndex(invoices, corrections));
 }
 
 function pageBoundary(page: ScanPage) {
@@ -1603,8 +1824,9 @@ export function analyzePages(
   pages: ScanPage[],
   invoices: InvoiceCandidate[],
   independentlyRead?: ReadonlyMap<number, number>,
+  corrections?: CorrectionContext,
 ): SlipProposal[] {
-  const index = candidateIndex(invoices);
+  const index = candidateIndex(invoices, corrections);
   const entries = [...pages]
     .sort((a, b) => a.page - b.page)
     .map((page) => {
@@ -1684,4 +1906,32 @@ export function analyzePages(
     }
     return [{ pages: [entry.page.page], result }];
   });
+}
+
+export function readPackingCorrectionOptions(
+  pages: ScanPage[],
+  invoice: InvoiceCandidate,
+  knownCustomerNames: string[],
+): CorrectionOption[] {
+  const e = extract(pages);
+  return correctionOptions(
+    {
+      customers: [
+        ...highValues(e.customers, (value) => value),
+        ...[...e.billing, ...e.addresses]
+          .map((field) => recipient(field))
+          .filter(Boolean),
+      ],
+      addresses: e.addresses
+        .filter((field) => field.confidence >= CONFIDENCE)
+        .flatMap((field) => {
+          const start = field.parts.findIndex((part) =>
+            billingAddressLine.test(words(part)),
+          );
+          return start < 0 ? [] : [field.parts.slice(start).join(' ')];
+        }),
+    },
+    invoice,
+    knownCustomerNames,
+  );
 }

@@ -23,6 +23,10 @@ import {
   usePackingSlipPermissions,
   useRefreshPackingSlips,
 } from './usePackingSlips';
+import {
+  CorrectionChoices,
+  CorrectionMemoryDialog,
+} from './PackingSlipCorrectionMemory';
 import { PackingSlipPreview } from './PackingSlipAttachments';
 import { parsePageGroups } from './pageGroups';
 import styles from './PackingSlips.module.scss';
@@ -147,6 +151,7 @@ export function PackingSlipsPage() {
   }>();
   const [regroup, setRegroup] = useState<ScanFile>();
   const [preview, setPreview] = useState<PackingSlip>();
+  const [memoryOpen, setMemoryOpen] = useState(false);
   const health = useQuery<{ available: boolean; message: string }, Error>({
     queryKey: [...api.queryKey, 'health'],
     queryFn: ({ signal }) => api.get('/health', signal),
@@ -320,6 +325,7 @@ export function PackingSlipsPage() {
             invoices.
           </p>
         </div>
+        <Button onClick={() => setMemoryOpen(true)}>Correction memory</Button>
         {canEdit && (
           <Button
             onClick={() => {
@@ -842,6 +848,12 @@ export function PackingSlipsPage() {
           onClose={() => setRegroup(undefined)}
         />
       )}
+      {memoryOpen && (
+        <CorrectionMemoryDialog
+          canEdit={canEdit}
+          onClose={() => setMemoryOpen(false)}
+        />
+      )}
       {preview && (
         <PackingSlipPreview
           slip={preview}
@@ -914,6 +926,11 @@ function InvoiceReview({
   );
   const [debouncedSearch, setDebouncedSearch] = useState(search);
   const [selectedInvoice, setInvoice] = useState<InvoiceCandidate | null>();
+  const [remembered, setRemembered] = useState<{
+    invoiceId: number;
+    fingerprint: string;
+    keys: string[];
+  }>();
   const [page, setPage] = useState(slip.pages[0]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -961,6 +978,11 @@ function InvoiceReview({
           invoiceId: invoice.id,
           version,
           invoiceFingerprint: invoice.fingerprint,
+          ...(remembered?.invoiceId === invoice.id &&
+          remembered.fingerprint === invoice.fingerprint &&
+          remembered.keys.length
+            ? { rememberCorrections: remembered.keys }
+            : {}),
         },
       );
       if (result.status === 'duplicate') {
@@ -1014,6 +1036,7 @@ function InvoiceReview({
                     disabled={saving}
                     onClick={() => {
                       setInvoice(null);
+                      setRemembered(undefined);
                       setSearch(candidate.invoiceNo);
                     }}
                   >
@@ -1038,6 +1061,7 @@ function InvoiceReview({
             onChange={(event) => {
               setSearch(event.target.value);
               setInvoice(null);
+              setRemembered(undefined);
             }}
             placeholder="Invoice number or customer"
           />
@@ -1073,7 +1097,10 @@ function InvoiceReview({
                   active={invoice?.id === candidate.id}
                   aria-pressed={invoice?.id === candidate.id}
                   disabled={saving}
-                  onClick={() => setInvoice(candidate)}
+                  onClick={() => {
+                    setInvoice(candidate);
+                    setRemembered(undefined);
+                  }}
                 >
                   {candidate.invoiceNo} · {candidate.customerName}
                   {!candidate.eligible ? ' · Draft' : ''}
@@ -1106,6 +1133,27 @@ function InvoiceReview({
                 ))}
               </ul>
             </div>
+          )}
+          {invoice && canConfirm && (
+            <CorrectionChoices
+              slipId={slip.id}
+              version={version}
+              invoice={invoice}
+              value={
+                remembered?.invoiceId === invoice.id &&
+                remembered.fingerprint === invoice.fingerprint
+                  ? remembered.keys
+                  : []
+              }
+              onChange={(keys) =>
+                setRemembered({
+                  invoiceId: invoice.id,
+                  fingerprint: invoice.fingerprint,
+                  keys,
+                })
+              }
+              disabled={saving || changed || !invoice.eligible || searching}
+            />
           )}
           <Callout intent={Intent.WARNING}>
             Compare the customer, reference and items against the original

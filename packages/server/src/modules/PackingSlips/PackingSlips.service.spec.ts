@@ -1,6 +1,12 @@
 import { PackingSlipsService } from './PackingSlips.service';
 import * as packingSlipMatching from './packingSlipMatching';
 import { invoiceFingerprint } from './packingSlipValidation';
+beforeEach(() =>
+  jest
+    .spyOn(PackingSlipsService.prototype as any, 'correctionContext')
+    .mockResolvedValue({ memories: [], knownCustomerNames: [] }),
+);
+afterEach(() => jest.restoreAllMocks());
 import { requirePackingAccess } from './PackingSlips.guard';
 const invoice = {
   id: 1,
@@ -27,6 +33,7 @@ function fixture() {
   };
   let hasLink = true;
   const service = Object.assign(Object.create(PackingSlipsService.prototype), {
+    corrections: { revokeSources: async () => {}, remember: async () => {} },
     access: jest.fn().mockResolvedValue(undefined),
     loadInvoices: async () => [invoice],
     loadInvoice: async () => invoice,
@@ -485,16 +492,13 @@ describe('scan progress', () => {
       queue: { getJob },
       db: () => (table: string) => ({
         where: () => ({
-          orderBy: async () => table === 'packing_scan_files' ? files : [],
+          orderBy: async () => (table === 'packing_scan_files' ? files : []),
         }),
       }),
     });
 
     const result = await service.getBatch(4);
-    expect(result.files).toMatchObject([
-      { id: 2, progress },
-      { id: 3 },
-    ]);
+    expect(result.files).toMatchObject([{ id: 2, progress }, { id: 3 }]);
     expect(result.files[1]).not.toHaveProperty('progress');
     expect(getJob).toHaveBeenCalledTimes(1);
     expect(getJob.mock.calls[0][0]).toMatch(/^packing-[a-f0-9]{64}-2-3$/);
@@ -615,7 +619,12 @@ describe('rechecking a finished batch', () => {
 it('rechecks a pending page with PaddleOCR without writing or revisiting a confirmed file', async () => {
   const { service, slip } = fixture();
   const line = (text: string, x: number, y: number, confidence = 0.99) => ({
-    text, x, y, width: 0.14, height: 0.01, confidence,
+    text,
+    x,
+    y,
+    width: 0.14,
+    height: 0.01,
+    confidence,
   });
   const number = line('Invoice # 0001', 0.67, 0.21, 0.88);
   const ship = [
@@ -629,11 +638,26 @@ it('rechecks a pending page with PaddleOCR without writing or revisiting a confi
     ...ship.slice(0, 2),
     { ...ship[2], text: '12 M<in Street', confidence: 0.04 },
   ];
-  const pending = { id: 8, fileId: 2, pages: [1], status: 'review', version: 1 };
+  const pending = {
+    id: 8,
+    fileId: 2,
+    pages: [1],
+    status: 'review',
+    version: 1,
+  };
   const evidence = { verified: true, invoiceId: invoice.id };
-  const attached = { ...slip, fileId: 3, pages: [1], confirmedBy: 'manual', evidence };
+  const attached = {
+    ...slip,
+    fileId: 3,
+    pages: [1],
+    confirmedBy: 'manual',
+    evidence,
+  };
   const files = [2, 3].map((id) => ({
-    id, status: 'ready', key: `original-${id}`, mime: 'application/pdf',
+    id,
+    status: 'ready',
+    key: `original-${id}`,
+    mime: 'application/pdf',
     pageData: JSON.stringify([{ page: 1, lines }]),
   }));
   const scanPaddleHeader = jest.fn().mockResolvedValue({
@@ -654,8 +678,13 @@ it('rechecks a pending page with PaddleOCR without writing or revisiting a confi
   const result = await service.getBatch(4, true);
   expect(result.slips).toMatchObject([
     {
-      status: 'review', version: 1,
-      evidence: { verified: true, invoiceId: invoice.id, paddleSuggestion: true },
+      status: 'review',
+      version: 1,
+      evidence: {
+        verified: true,
+        invoiceId: invoice.id,
+        paddleSuggestion: true,
+      },
     },
     { status: 'attached', version: 2, evidence },
   ]);
@@ -670,7 +699,11 @@ describe('fresh scan batches', () => {
     const { service } = fixture();
     const existingAttachment = { invoiceId: 1, invoiceNo: '0001' };
     const pending = {
-      id: 70, fileId: 21, status: 'review', version: 1, pages: '[1]',
+      id: 70,
+      fileId: 21,
+      status: 'review',
+      version: 1,
+      pages: '[1]',
       identityHash: 'same-pages',
     };
     Object.assign(service, {
@@ -679,16 +712,18 @@ describe('fresh scan batches', () => {
       linkedMatches: async () => new Map([['same-pages', existingAttachment]]),
       db: () => (table: string) => ({
         where: () => ({
-          orderBy: async () => table === 'packing_scan_files'
-            ? [{ id: 21, status: 'ready' }]
-            : [pending],
+          orderBy: async () =>
+            table === 'packing_scan_files'
+              ? [{ id: 21, status: 'ready' }]
+              : [pending],
         }),
       }),
     });
 
     const result = await service.getBatch(17);
     expect(result.slips[0]).toMatchObject({
-      status: 'review', existingAttachment,
+      status: 'review',
+      existingAttachment,
     });
     expect(pending.status).toBe('review');
   });
@@ -1123,7 +1158,6 @@ test('does not advertise a saved verified match when current verification is una
   expect(saved.evidence.verified).toBe(true);
 });
 
-
 test('reuses full-file verification only while all matching inputs remain unchanged', async () => {
   const service = fixture().service as any;
   let candidates = [invoice],
@@ -1178,4 +1212,67 @@ test('reuses full-file verification only while all matching inputs remain unchan
   } finally {
     analyze.mockRestore();
   }
+});
+
+it('invalidates remembered-row cache when a correction is forgotten before attachment', async () => {
+  const target = {
+    ...invoice,
+    customerName: 'Orchard Cafe',
+    shippingAddress: '12 Main Street',
+  };
+  const scan = {
+    page: 1,
+    lines: ['Packing Slip', 'Invoice # 0001', 'Customer: Orchard Cale'].map(
+      (text, i) => ({
+        text,
+        x: 0.1,
+        y: 0.1 + i * 0.06,
+        width: 0.3,
+        height: 0.02,
+        confidence: 0.99,
+      }),
+    ),
+  };
+  const memory = {
+    id: 3,
+    kind: 'customer',
+    observed: 'Orchard Cale',
+    corrected: target.customerName,
+    customerId: target.customerId,
+    customerName: target.customerName,
+    shippingAddress: target.shippingAddress,
+    sourceSlipId: 3,
+  };
+  let memories = [memory];
+  const service: any = Object.create(PackingSlipsService.prototype);
+  Object.assign(service, {
+    loadInvoices: async () => [target],
+    correctionContext: async () => ({
+      memories,
+      knownCustomerNames: [target.customerName],
+    }),
+    cls: { get: () => 'tenant' },
+  });
+  const slip = { pages: [1] },
+    file = { id: 4, key: 'source', pageData: [scan] };
+  expect((await service.currentRowMatch(slip, file)).verified).toBe(true);
+  memories = [];
+  expect((await service.currentRowMatch(slip, file)).verified).toBe(false);
+});
+
+it('requires current edit permission before forgetting a correction', async () => {
+  const service: any = Object.create(PackingSlipsService.prototype);
+  Object.assign(service, {
+    access: async (write: boolean) => {
+      if (write) throw Error('permission denied');
+    },
+    corrections: {
+      forget: () => {
+        throw Error('must not reach storage');
+      },
+    },
+  });
+  await expect(service.forgetCorrection(1)).rejects.toThrow(
+    'permission denied',
+  );
 });
