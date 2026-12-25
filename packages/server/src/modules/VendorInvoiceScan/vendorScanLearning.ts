@@ -39,7 +39,8 @@ export function learningEvents(
   )
     return [];
   return review.lines.flatMap((line, lineIndex) => {
-    if (line.removed || !line.confirmed || !line.itemId) return [];
+    if (line.oneTime || line.removed || !line.confirmed || !line.itemId)
+      return [];
     const old = previousLine(
       original.lines,
       line,
@@ -54,7 +55,8 @@ export function learningEvents(
         old.billingUnit !== line.billingUnit ||
         old.pack !== line.pack ||
         old.casesPerUnit !== line.casesPerUnit);
-    if (old?.confirmed && !changed && original.vendorId) return [];
+    if (old?.confirmed && !old.oneTime && !changed && original.vendorId)
+      return [];
     return [
       {
         scanId,

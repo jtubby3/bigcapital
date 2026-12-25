@@ -1,11 +1,34 @@
 import { isEqual } from 'lodash';
-import type { Review, Scan, ScanLine } from './useVendorInvoiceScans';
+import type { Option, Review, Scan, ScanLine } from './useVendorInvoiceScans';
 
 // Vendor links are shared across scans and may change without a draft version bump.
 // Never apply indexes from a different version to an unsaved edit.
 export function currentRememberedIndexes(scan: Scan, saved: Scan) {
   return (scan.version === saved.version ? scan : saved)
     .remembered_line_indexes;
+}
+
+// Only a user action can queue a vendor link. Opening an existing review
+// or editing an amount must never turn old confirmations into new writes.
+export function confirmProduct(line: ScanLine, confirmed: boolean) {
+  return { ...line, confirmed, remember: confirmed && !line.one_time };
+}
+
+export function assignProduct(line: ScanLine, item: Option) {
+  if (line.item_id === item.id) return line;
+  return confirmProduct(
+    {
+      ...line,
+      item_id: item.id,
+      item_name: item.name,
+      cases_per_unit: line.item_id ? '' : line.cases_per_unit,
+    },
+    true,
+  );
+}
+
+export function rememberProduct(line: ScanLine, remember: boolean) {
+  return { ...line, remember, one_time: !remember };
 }
 
 function canRemember(line: ScanLine, vendor: Review['vendor_id']) {
@@ -81,7 +104,15 @@ export function bulkMatches(
   }
   // A later edit may have invalidated a previously checked row.
   const linesForSave = review.lines.map((line) =>
-    line.remember && !eligible.has(line) ? { ...line, remember: false } : line,
+    line.remember && !eligible.has(line)
+      ? {
+          ...line,
+          remember: false,
+          ...((conflicts.has(line.code.trim()) || missingFactor(line)) && {
+            one_time: true,
+          }),
+        }
+      : line,
   );
   const pending = confirmed.filter(
     (line) => eligible.has(line) && line.remember,
@@ -130,13 +161,13 @@ export function bulkMatches(
           (!checked && savedMatch(line, index))
         )
           return line;
-        return restore({ ...line, confirmed: checked, remember: false }, index);
+        return restore(confirmProduct(line, checked), index);
       });
     },
     remember(checked: boolean) {
       return linesForSave.map((line, index) =>
         eligible.has(line) && !!line.remember !== checked
-          ? restore({ ...line, remember: checked }, index)
+          ? restore(rememberProduct(line, checked), index)
           : line,
       );
     },

@@ -138,3 +138,31 @@ it('treats missing shipping as zero on existing and new drafts but still checks 
     }).issues,
   ).toEqual([]);
 });
+
+it('a one-time override changes only this review, even with a stale remember flag', async () => {
+  const { service, insert, history } = fixture();
+  const once = { ...draft, lines: [{ ...line, itemId: 55, oneTime: true }] };
+  await service.save(1, 1, once);
+  expect(insert).not.toHaveBeenCalled();
+  expect(history).not.toHaveBeenCalled();
+  expect(normalizeReview(once).lines[0]).toMatchObject({
+    confirmed: true,
+    oneTime: true,
+    remember: false,
+  });
+});
+
+it('a confirmed replacement saves the new vendor link and records the correction', async () => {
+  const { service, insert, history } = fixture();
+  await service.save(1, 1, { ...draft, lines: [{ ...line, itemId: 55 }] });
+  expect(insert).toHaveBeenCalledWith(
+    expect.objectContaining({ vendorId: 7, code: 'V1', itemId: 55 }),
+  );
+  expect(history).toHaveBeenCalledWith([
+    expect.objectContaining({
+      previousItemId: 44,
+      itemId: 55,
+      eventType: 'corrected',
+    }),
+  ]);
+});

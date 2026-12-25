@@ -28,7 +28,7 @@ const line = {
 };
 const review = (...lines) => ({ vendor_id: 3, lines });
 
-test('confirm product identities only and preserve saved confirmations on undo', () => {
+test('confirm and remember eligible products and preserve saved confirmations on undo', () => {
   const saved = review(
     line,
     { ...line, confirmed: true, code: '2' },
@@ -43,7 +43,7 @@ test('confirm product identities only and preserve saved confirmations on undo',
   assert.equal(all[1], saved.lines[1]);
   assert.equal(all[2], saved.lines[2]);
   assert.equal(all[3], saved.lines[3]);
-  assert.equal(all[0].remember, false);
+  assert.equal(all[0].remember, true);
   const pending = bulkMatches(review(...all), saved).remember(true);
   assert.deepEqual(
     pending.map((x) => x.remember),
@@ -79,8 +79,10 @@ test('remember only confirmed, unambiguous vendor codes with valid details', () 
   );
   assert.equal(marked[7].cases_per_unit, '');
   assert.deepEqual(
-    bulkMatches(review(...marked), saved).remember(false),
-    saved.lines,
+    bulkMatches(review(...marked), saved)
+      .remember(false)
+      .map((l) => l.remember),
+    saved.lines.map((l) => l.remember),
   );
   assert.deepEqual(
     bulkMatches({ ...saved, vendor_id: null }, saved).remember(true),
@@ -178,4 +180,36 @@ test('a refresh can change saved status without changing the scan version', () =
     helpers.currentRememberedIndexes({ ...latest, version: 4 }, previous),
     [0],
   );
+});
+
+test('manual selection and confirmation remember a new link when saved', () => {
+  const original = { ...line, item_id: null, cases_per_unit: '' };
+  const picked = helpers.assignProduct(original, { id: 12, name: 'Lids' });
+  assert.equal(picked.confirmed, true);
+  const bulk = bulkMatches(review(picked), review(original));
+  assert.equal(bulk.pending, 1);
+  assert.equal(bulk.linesForSave[0].remember, true);
+  assert.equal(bulk.linesForSave[0].cases_per_unit, '');
+  const override = helpers.assignProduct(line, { id: 11, name: 'Cups' });
+  assert.equal(override.cases_per_unit, '');
+  assert.equal(override.remember, true);
+  assert.equal(
+    helpers.assignProduct(line, { id: line.item_id, name: 'Cups' }),
+    line,
+  );
+});
+
+test('bulk confirmation remembers new decisions only and respects one-time exceptions', () => {
+  const previous = { ...line, confirmed: true, code: 'OLD' };
+  const once = { ...line, code: 'ONCE', one_time: true };
+  const saved = review(line, previous, once);
+  const confirmed = bulkMatches(saved, saved).confirm(true);
+  assert.equal(confirmed[0].remember, true);
+  assert.equal(confirmed[1], previous);
+  assert.equal(confirmed[2].remember, false);
+  const optedOut = bulkMatches(review(...confirmed), saved).remember(false);
+  assert.equal(optedOut[0].one_time, true);
+  const optedIn = bulkMatches(review(...optedOut), saved).remember(true);
+  assert.equal(optedIn[0].remember, true);
+  assert.ok(!optedIn[0].one_time);
 });

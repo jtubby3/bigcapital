@@ -14,6 +14,7 @@ export interface ReviewLine {
   removed?: boolean;
   confirmed: boolean;
   remember: boolean;
+  oneTime?: boolean;
   casesPerUnit: string;
 }
 

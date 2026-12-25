@@ -208,3 +208,20 @@ describe('Telegram vendor invoice review', () => {
     );
   });
 });
+
+it('can confirm and remember in one Telegram action or confirm for this invoice only', async () => {
+  for (const kind of ['remember', 'confirm']) {
+    const { bot, scans, state } = setup();
+    await bot.handleAction('98', state, {
+      kind,
+      scan: 123,
+      version: 8,
+      line: 0,
+    });
+    const line = scans.save.mock.calls[0][2].lines[0];
+    expect(line.confirmed).toBe(true);
+    expect(line.remember).toBe(kind === 'remember');
+    expect(!!line.oneTime).toBe(kind === 'confirm');
+    expect(scans.post).not.toHaveBeenCalled();
+  }
+});
