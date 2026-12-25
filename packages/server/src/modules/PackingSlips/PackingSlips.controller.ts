@@ -33,6 +33,20 @@ import { MAX_SCAN_BYTES } from './packingSlipValidation';
 @UseGuards(AuthorizationGuard, PackingSlipsGuard)
 export class PackingSlipsController {
   constructor(private readonly slips: PackingSlipsService) {}
+  @Get('correction-memories') memories() {
+    return this.slips.listCorrections();
+  }
+  @Post('correction-memories/:id/forget') @HttpCode(200) forgetMemory(
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.slips.forgetCorrection(id);
+  }
+  @Get('slips/:id/correction-options') correctionOptions(
+    @Param('id', ParseIntPipe) id: number,
+    @Query('invoiceId', ParseIntPipe) invoiceId: number,
+  ) {
+    return this.slips.correctionOptions(id, invoiceId);
+  }
   @Get('health')
   @ApiOperation({ summary: 'Check local scan recognition availability' })
   health() {
@@ -139,6 +153,8 @@ export class PackingSlipsController {
       body.invoiceId,
       body.version,
       body.invoiceFingerprint,
+      false,
+      body.rememberCorrections,
     );
   }
   @Post('slips/:id/attach-match') @HttpCode(200) attachMatch(

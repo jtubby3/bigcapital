@@ -25,10 +25,12 @@ import { SaleInvoice } from '../SaleInvoices/models/SaleInvoice';
 import { TenantModelProxy } from '../System/models/TenantBaseModel';
 import { AuthorizationGuard } from '../Roles/Authorization.guard';
 import { LocalPackingScan } from './LocalPackingScan';
+import { PackingSlipCorrectionsService } from './PackingSlipCorrections.service';
 import {
   analyzePages,
   matchSlip,
   readInvoiceNumberConfidence,
+  readPackingCorrectionOptions,
 } from './packingSlipMatching';
 import {
   addPaddleSuggestions,
@@ -98,6 +100,7 @@ export class PackingSlipsService {
     private readonly native: LocalPackingScan,
     @InjectQueue('packing-slip-scan') private readonly queue: Queue,
     @InjectQueue('SendSaleInvoiceQueue') private readonly mailQueue: Queue,
+    private readonly corrections: PackingSlipCorrectionsService,
   ) {}
   async access(write = false, remove = false) {
     requirePackingAccess(
@@ -105,6 +108,36 @@ export class PackingSlipsService {
       write,
       remove,
     );
+  }
+  private correctionContext(trx?: Knex.Transaction) {
+    return this.corrections.context(trx, !!trx);
+  }
+  async listCorrections() {
+    await this.access();
+    return this.corrections.list();
+  }
+  async forgetCorrection(id: number) {
+    await this.access(true);
+    return this.corrections.forget(id);
+  }
+  async correctionOptions(id: number, invoiceId: number) {
+    await this.access();
+    const slip = await this.slip(id),
+      file = await this.file(slip.fileId),
+      invoice = await this.loadInvoice(invoiceId);
+    if (!invoice) throw new NotFoundException('Invoice no longer exists.');
+    if (slip.superseded || file.status !== 'ready')
+      throw new ConflictException('The scan changed. Reopen review.');
+    return {
+      slipVersion: slip.version,
+      invoiceId,
+      invoiceFingerprint: invoiceFingerprint(invoice),
+      options: readPackingCorrectionOptions(
+        (file.pageData || []).filter((page) => slip.pages.includes(page.page)),
+        invoice,
+        await this.corrections.knownCustomerNames(),
+      ),
+    };
   }
   async health() {
     await this.access();
@@ -141,8 +174,17 @@ export class PackingSlipsService {
   }
   async listBatches() {
     await this.access();
-    const rows=await this.db()(BATCH).select('*',this.db().raw('UNIX_TIMESTAMP(??) as ??',['createdAt','createdAtEpoch'])).orderBy('id','desc').limit(50);
-    return rows.map(row=>this.batchView(row));
+    const rows = await this.db()(BATCH)
+      .select(
+        '*',
+        this.db().raw('UNIX_TIMESTAMP(??) as ??', [
+          'createdAt',
+          'createdAtEpoch',
+        ]),
+      )
+      .orderBy('id', 'desc')
+      .limit(50);
+    return rows.map((row) => this.batchView(row));
   }
   private confirmationBatch(
     filter: { scanBatchId: number } | { confirmationBatchId: number },
@@ -151,8 +193,13 @@ export class PackingSlipsService {
     return (trx || this.db())(CONFIRMATION_BATCH).where(filter).first();
   }
   private async batch(id: number, trx?: Knex.Transaction, lock = false) {
-    const sql=trx||this.db();
-    const q=sql(BATCH).select('*',sql.raw('UNIX_TIMESTAMP(??) as ??',['createdAt','createdAtEpoch'])).where({id});
+    const sql = trx || this.db();
+    const q = sql(BATCH)
+      .select(
+        '*',
+        sql.raw('UNIX_TIMESTAMP(??) as ??', ['createdAt', 'createdAtEpoch']),
+      )
+      .where({ id });
     if (lock) q.forUpdate();
     const row = await q.first();
     if (!row) throw new NotFoundException('Scan batch not found.');
@@ -230,7 +277,11 @@ export class PackingSlipsService {
       .where('document_links.modelRef', 'SaleInvoice')
       .whereRaw('?? = ??', ['document_links.modelId', `${SLIP}.invoiceId`])
       .whereIn(`${SLIP}.activeKey`, keys)
-      .select(`${SLIP}.activeKey`, `${SLIP}.invoiceId`, 'sales_invoices.invoiceNo');
+      .select(
+        `${SLIP}.activeKey`,
+        `${SLIP}.invoiceId`,
+        'sales_invoices.invoiceNo',
+      );
     return new Map<string, { invoiceId: number; invoiceNo: string }>(
       rows.map(({ activeKey, invoiceId, invoiceNo }) => [
         activeKey,
@@ -276,6 +327,7 @@ export class PackingSlipsService {
       )
         ? await this.loadInvoices()
         : undefined;
+    const corrections = hasReview ? await this.correctionContext() : undefined;
     const reviewMatches = new Map<number, ReturnType<typeof analyzePages>>();
     if (hasReview && auto) {
       const budget = {
@@ -292,7 +344,7 @@ export class PackingSlipsService {
           pendingFiles.has(file.id)
         ) {
           const pages: ScanPage[] = unpack(file).pageData;
-          const primary = analyzePages(pages, auto);
+          const primary = analyzePages(pages, auto, undefined, corrections);
           const pendingPages = new Set<number>();
           for (const row of slips) {
             if (row.fileId !== file.id || !shouldReassess(row)) continue;
@@ -556,9 +608,7 @@ export class PackingSlipsService {
       if (!files.length || files.some((file) => file.status !== 'ready'))
         throw new ConflictException('All files must finish scanning first.');
       const slips = (
-        await trx(SLIP)
-          .where({ batchId: id, superseded: false })
-          .orderBy('id')
+        await trx(SLIP).where({ batchId: id, superseded: false }).orderBy('id')
       ).map(unpack);
       if (
         !slips.length ||
@@ -803,6 +853,7 @@ export class PackingSlipsService {
         pages,
         candidates,
         batch.scanOnly ? new Map() : undefined,
+        batch.scanOnly ? undefined : await this.correctionContext(),
       );
       const proposals = await this.paddleReview(
         file,
@@ -1005,6 +1056,7 @@ export class PackingSlipsService {
   }
   private async currentRowMatch(slip: any, file: any, trx?: Knex.Transaction) {
     const invoices = await this.loadInvoices(trx);
+    const corrections = await this.correctionContext(trx);
     if (!invoices)
       throw new ConflictException(
         'Automatic verification is unavailable. Review this slip manually.',
@@ -1016,13 +1068,19 @@ export class PackingSlipsService {
         file.key,
         file.pageData || [],
         invoices,
+        corrections,
       ]),
     );
     // Reuse assessment only when the full scan and current invoice set agree.
     if (this.rowMatchCache?.key !== key)
       this.rowMatchCache = {
         key,
-        proposals: analyzePages(file.pageData || [], invoices),
+        proposals: analyzePages(
+          file.pageData || [],
+          invoices,
+          undefined,
+          corrections,
+        ),
       };
     return this.rowMatchCache.proposals.find(
       (proposal) => proposal.pages.join(',') === slip.pages.join(','),
@@ -1037,8 +1095,21 @@ export class PackingSlipsService {
     version: number,
     expectedFingerprint?: string,
     fromMatchedRow = false,
+    rememberCorrections: string[] = [],
   ) {
     await this.access(true);
+    if (
+      !Array.isArray(rememberCorrections) ||
+      rememberCorrections.length > 4 ||
+      rememberCorrections.some(
+        (key) => typeof key !== 'string' || key.length > 1200,
+      )
+    )
+      throw new BadRequestException('Choose valid printed corrections.');
+    if (fromMatchedRow && rememberCorrections.length)
+      throw new BadRequestException(
+        'Only explicit review can remember corrections.',
+      );
     if (!Number.isSafeInteger(invoiceId) || invoiceId < 1)
       throw new BadRequestException('Choose an existing invoice.');
     const current = await this.slip(id),
@@ -1123,6 +1194,7 @@ export class PackingSlipsService {
                   slip.pages.includes(p.page),
                 ),
                 [invoice],
+                await this.correctionContext(trx),
               );
         if (
           fromMatchedRow &&
@@ -1148,6 +1220,19 @@ export class PackingSlipsService {
               evidence: JSON.stringify(evidence),
             });
           return { status: 'duplicate' };
+        }
+        if (!fromMatchedRow) {
+          await this.corrections.revokeSources([id], trx);
+          await this.corrections.remember(
+            (lockedFile.pageData || []).filter((page) =>
+              slip.pages.includes(page.page),
+            ),
+            invoice,
+            rememberCorrections,
+            id,
+            this.cls.get('userId'),
+            trx,
+          );
         }
         newKey = await this.put(buffer, 'application/pdf');
         if (slip.documentId)
@@ -1213,6 +1298,7 @@ export class PackingSlipsService {
             modelId: slip.invoiceId,
           })
           .delete();
+      await this.corrections.revokeSources([id], trx);
       await trx(SLIP)
         .where({ id })
         .update({
@@ -1250,6 +1336,10 @@ export class PackingSlipsService {
         throw new ConflictException(
           'Page groups changed. Refresh before regrouping.',
         );
+      await this.corrections.revokeSources(
+        slips.map((slip) => slip.id),
+        trx,
+      );
       for (const slip of slips) {
         if (slip.documentId)
           await trx('document_links')
@@ -1271,10 +1361,12 @@ export class PackingSlipsService {
           });
       }
       const invoices = (await this.loadInvoices(trx)) || [];
+      const corrections = await this.correctionContext(trx);
       for (const pages of partition) {
         const evidence = matchSlip(
           file.pageData.filter((p) => pages.includes(p.page)),
           invoices,
+          corrections,
         );
         await trx(SLIP).insert({
           batchId: file.batchId,

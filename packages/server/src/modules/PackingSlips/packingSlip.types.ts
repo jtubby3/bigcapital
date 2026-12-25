@@ -40,6 +40,7 @@ export interface MatchResult {
   route: 'invoice-number' | 'reference' | 'contents' | 'review';
   verified: boolean;
   paddleSuggestion?: true;
+  correctionMemoryIds?: number[];
   reasons: string[];
   candidates: {
     invoiceId: number;
