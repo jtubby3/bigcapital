@@ -293,6 +293,9 @@ export function CustomerShippingSameAsBilling() {
     </Checkbox>
   );
 }
+// CustomerProfileDto limits attachmentKeys to 50, including files whose metadata failed to load.
+const MAX_CUSTOMER_ATTACHMENTS = 50;
+
 export function CustomerAttachmentsFields() {
   const { values, setFieldValue } = useFormikContext<CustomerFormValues>();
   const { customerId, setIsAttachmentsUploading } = useCustomerFormContext();
@@ -307,6 +310,9 @@ export function CustomerAttachmentsFields() {
       (file.loading || keys.includes(file.key)) &&
       all.findIndex((f) => f.key === file.key) === i,
   );
+  const unavailableCount = keys.filter(
+    (key) => !value.some((file) => file.key === key),
+  ).length;
   return (
     <Can I="Create" a={AbilitySubject.Attachment}>
       <Box data-section-id="attachments">
@@ -317,6 +323,7 @@ export function CustomerAttachmentsFields() {
           </Callout>
         )}
         <UploadAttachmentsPopoverContent
+          maxFiles={MAX_CUSTOMER_ATTACHMENTS - unavailableCount}
           value={value}
           onChange={(next) => {
             setUploaded(next);

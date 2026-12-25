@@ -9,7 +9,7 @@
 export function formatBytes(bytes: number, decimals: number = 2): string {
   if (bytes === 0) return '0 Bytes';
 
-  const k: number = 1024;
+  const k = 1000;
   const dm: number = decimals < 0 ? 0 : decimals;
   const sizes: string[] = [
     'Bytes',
