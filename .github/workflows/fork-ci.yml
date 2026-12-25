@@ -41,6 +41,8 @@ jobs:
       - name: Build shared packages and API
         run: pnpm run build:shared && pnpm --filter @bigcapital/server run build && pnpm --filter @bigcapital/server exec nest build cli
         env: { NX_DAEMON: "false", NX_SKIP_NX_CACHE: "true" }
+      - name: Monthly payments SQL and remittance checks
+        run: node packages/server/test/monthly-payments.mysql.cjs && node packages/webapp/src/containers/Purchases/MonthlyPayments/worksheet.test.cjs
       - name: Typecheck frontend
         run: pnpm --filter @bigcapital/webapp run typecheck
       - name: Packing-slip UI interaction checks
