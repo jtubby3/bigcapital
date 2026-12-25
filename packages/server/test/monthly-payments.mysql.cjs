@@ -91,6 +91,10 @@ async function run(connection) {
     });
     const migration = (name) => load('database/tenant/migrations/' + name);
     await migration('20200719153909_create_bills_payments_table').up(db);
+    // Added by the 20220128121920 multi-table currency migration.
+    await db.schema.table('bills_payments', (t) => {
+      t.decimal('exchange_rate', 13, 9);
+    });
     await migration('20200728161617_create_bill_payments_entries').up(db);
     await table('vendor_credit_applied_bill', (t) => {
       t.integer('vendorCreditId');

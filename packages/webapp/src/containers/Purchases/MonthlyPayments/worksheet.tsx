@@ -58,6 +58,13 @@ export const formatDay = (date: string) =>
       })
     : '—';
 
+export function selectLine(row: Line, selected: boolean, saved: Line): Line {
+  // Disabled credit fields cannot be corrected until the row is selected again.
+  const credit =
+    !selected && !Number.isSafeInteger(row.credit) ? saved.credit : row.credit;
+  return { ...row, selected: selected && !row.fractional, credit };
+}
+
 export function totals(d: Draft) {
   let gross = 0,
     delivery = 0,

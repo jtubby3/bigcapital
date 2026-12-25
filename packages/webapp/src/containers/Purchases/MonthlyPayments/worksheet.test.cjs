@@ -78,3 +78,16 @@ assert.match(
   css,
   /@media print[^]*?\.mp-panel\s*\{\s*display: none !important/,
 );
+const original = { ...draft.rows[0], credit: 1075 };
+const blocked = { ...original, fractional: true, selected: false };
+assert.equal(out.selectLine(blocked, true, blocked).selected, false);
+const bad = { ...original, credit: NaN, comment: 'Keep comment' };
+assert.deepEqual(out.selectLine(bad, false, original), {
+  ...original,
+  selected: false,
+  comment: 'Keep comment',
+});
+assert.equal(
+  out.selectLine({ ...original, credit: 0 }, false, original).credit,
+  0,
+);

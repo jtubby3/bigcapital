@@ -15,6 +15,7 @@ import {
   totals,
   money,
   status,
+  selectLine,
   Remittance,
 } from './worksheet';
 import './monthly.scss';
@@ -216,6 +217,7 @@ function Worksheet({
     [saving, save] = useState(false);
   const version = useRef(v.draft.version),
     latest = useRef(draft),
+    saved = useRef(draft),
     postingRef = useRef(false);
   const path = '/' + month + '/' + v.id;
   const editable = mode === 'edit',
@@ -224,6 +226,7 @@ function Worksheet({
   const check = draft.method === 'check';
   const label = check ? 'check' : 'payment';
   const selected = draft.rows.filter((r) => r.selected);
+  const eligible = draft.rows.filter((r) => !r.fractional);
   const invalidDate =
     !draft.date ||
     draft.date.slice(0, 7) !== month ||
@@ -245,6 +248,15 @@ function Worksheet({
     mark(true);
     fail('');
   }
+  function include(checked: boolean, row?: Line) {
+    update({
+      rows: draft.rows.map((r, index) =>
+        row && r !== row
+          ? r
+          : selectLine(r, checked, saved.current.rows[index]),
+      ),
+    });
+  }
   function edit(row: Line, p: Partial<Line>) {
     update({ rows: draft.rows.map((r) => (r === row ? { ...r, ...p } : r)) });
   }
@@ -255,6 +267,7 @@ function Worksheet({
       try {
         const res = await api.put(path, { ...draft, version: version.current });
         version.current = res.data.version;
+        saved.current = draft;
         if (latest.current === draft) mark(false);
       } catch (e) {
         fail(message(e));
@@ -307,15 +320,11 @@ function Worksheet({
             <label>
               <input
                 type="checkbox"
-                checked={selected.length === draft.rows.length}
-                onChange={(e) =>
-                  update({
-                    rows: draft.rows.map((r) => ({
-                      ...r,
-                      selected: e.target.checked,
-                    })),
-                  })
+                disabled={!eligible.length}
+                checked={
+                  eligible.length > 0 && eligible.every((r) => r.selected)
                 }
+                onChange={(e) => include(e.target.checked)}
               />{' '}
               Include all
             </label>
@@ -370,7 +379,7 @@ function Worksheet({
                       aria-label={'Include ' + r.number}
                       disabled={r.fractional}
                       checked={r.selected}
-                      onChange={(e) => edit(r, { selected: e.target.checked })}
+                      onChange={(e) => include(e.target.checked, r)}
                     />
                   )}{' '}
                   <button className="mp-link">{r.number}</button>
@@ -390,6 +399,7 @@ function Worksheet({
                   {editable ? (
                     <input
                       type="number"
+                      key={r.selected ? 'editing' : 'excluded'}
                       className="mp-money"
                       aria-label={'Credit for ' + r.number}
                       min="0"
