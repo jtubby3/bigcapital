@@ -296,7 +296,7 @@
 }
 .mp-proof {
   position: fixed;
-  inset: 0;
+  inset: var(--environment-banner-height, 0px) 0 0;
   overflow: auto;
   z-index: 1200;
   background: #dce4ec;
@@ -404,6 +404,13 @@
     padding: 0;
     margin: 0;
     max-width: none;
+  }
+  :root:has(.App--staging) .mp-letter::before {
+    content: 'TEST — STAGING';
+    display: block;
+    text-align: center;
+    font-weight: bold;
+    margin-bottom: 12px;
   }
   .mp-proof table {
     width: 100%;

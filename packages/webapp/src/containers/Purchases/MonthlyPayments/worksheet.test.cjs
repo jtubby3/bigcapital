@@ -91,3 +91,7 @@ assert.equal(
   out.selectLine({ ...original, credit: 0 }, false, original).credit,
   0,
 );
+assert.match(
+  css,
+  /\.mp-proof\s*\{\s*position: fixed;\s*inset: var\(--environment-banner-height, 0px\) 0 0;/,
+);
