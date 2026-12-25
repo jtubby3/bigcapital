@@ -49,7 +49,8 @@ export function normalizeReview(value: Review): Review {
         itemId: id(line.itemId),
         confirmed: line.confirmed === true,
         ...(line.removed === true ? { removed: true } : {}),
-        remember: line.removed !== true && line.remember === true,
+        ...(line.oneTime === true ? { oneTime: true } : {}),
+        remember: !line.oneTime && line.removed !== true && line.remember === true,
         casesPerUnit: str(line.casesPerUnit, 32),
       };
     }),

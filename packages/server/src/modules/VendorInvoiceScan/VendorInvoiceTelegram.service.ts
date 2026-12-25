@@ -862,7 +862,10 @@ export class VendorInvoiceTelegram
       if (!item.removed) {
         buttons.push(
           [
-            this.button(state, 'Confirm item', this.action(scan, 'confirm', i)),
+            ...(item.itemId && item.code && item.billingUnit && review.vendorId
+              ? [this.button(state, 'Confirm & remember', this.action(scan, 'remember', i))]
+              : []),
+            this.button(state, 'This invoice only', this.action(scan, 'confirm', i)),
             this.button(
               state,
               'Change item',
@@ -882,15 +885,6 @@ export class VendorInvoiceTelegram
             ),
           ],
         );
-        if (item.confirmed && item.itemId && item.code && review.vendorId) {
-          buttons.push([
-            this.button(
-              state,
-              'Remember this match',
-              this.action(scan, 'remember', i),
-            ),
-          ]);
-        }
       } else {
         buttons.push([this.button(state, 'Undo removal', this.action(scan, 'remove', i))]);
       }
@@ -1208,14 +1202,15 @@ export class VendorInvoiceTelegram
           );
         if (
           action.kind === 'remember' &&
-          (!item.code || !review.vendorId || !item.confirmed)
+          (!item.code || !review.vendorId || !item.billingUnit)
         ) {
           throw new TelegramInputError(
-            'Confirm the vendor and item before remembering this match.',
+            'Choose a vendor and check the product code and billing unit first.',
           );
         }
         item.confirmed = true;
         item.remember = action.kind === 'remember';
+        item.oneTime = !item.remember;
         break;
       case 'receipt': {
         review.receiptChecked = true;

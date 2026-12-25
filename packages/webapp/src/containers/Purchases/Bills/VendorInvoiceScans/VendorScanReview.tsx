@@ -28,7 +28,13 @@ import {
   scanError,
   useVendorScanApi,
 } from './useVendorInvoiceScans';
-import { bulkMatches, currentRememberedIndexes } from './bulkMatches';
+import {
+  assignProduct,
+  bulkMatches,
+  confirmProduct,
+  currentRememberedIndexes,
+  rememberProduct,
+} from './bulkMatches';
 import { adjustShipping } from './invoiceTotals';
 import styles from './VendorInvoiceScans.module.scss';
 
@@ -445,9 +451,7 @@ export function VendorScanReview({
     if (busy || stale || !matchedCount) return;
     update({
       lines: review.lines.map((entry, index) =>
-        statuses[index] === 'Matched'
-          ? { ...entry, confirmed: true, remember: false }
-          : entry,
+        statuses[index] === 'Matched' ? confirmProduct(entry, true) : entry,
       ),
     });
   }
@@ -479,15 +483,9 @@ export function VendorScanReview({
     });
   }
 
-  function selectItem(item: Option | null, confirmed: boolean) {
+  function selectItem(item: Option | null) {
     if (!item || item.id === line.item_id) return;
-    patchLine({
-      item_id: item.id,
-      item_name: item.name,
-      confirmed,
-      remember: false,
-      ...(line.item_id ? { cases_per_unit: '' } : {}),
-    });
+    patchLine(assignProduct(line, item));
   }
 
   function chooseItem() {
@@ -497,7 +495,7 @@ export function VendorScanReview({
       currentItem: line.item_id
         ? { id: line.item_id, name: line.item_name || `#${line.item_id}` }
         : undefined,
-      choose: (item) => selectItem(item, false),
+      choose: selectItem,
     });
   }
 
@@ -808,9 +806,9 @@ export function VendorScanReview({
                     </div>
                     <div id={bulkHelpId}>
                       <p>
-                        Applies to the entire invoice, including matches that
-                        need review. Only confirmed items can be remembered for
-                        this vendor.
+                        Confirm all includes items that need review. Saving
+                        remembers new confirmations for this vendor by default.
+                        Uncheck Remember for a one-time match.
                       </p>
                       {bulk.stored.size > 0 && (
                         <p role="status">
@@ -1023,7 +1021,7 @@ export function VendorScanReview({
                                   icon="tick"
                                   aria-label={`Confirm match for ${item.name}${item.code ? ` (SKU ${item.code})` : ''}`}
                                   onClick={() => {
-                                    selectItem(item, true);
+                                    selectItem(item);
                                     lineEditor.current?.focus();
                                   }}
                                 >
@@ -1050,7 +1048,9 @@ export function VendorScanReview({
                     <Check
                       checked={line.confirmed}
                       disabled={!line.item_id}
-                      onChange={(confirmed) => patchLine({ confirmed })}
+                      onChange={(confirmed) =>
+                        patchLine(confirmProduct(line, confirmed))
+                      }
                     >
                       Confirm product match
                     </Check>
@@ -1060,7 +1060,9 @@ export function VendorScanReview({
                         (bulk.canRemember(line) && !!line.remember)
                       }
                       disabled={!bulk.canRemember(line)}
-                      onChange={(remember) => patchLine({ remember })}
+                      onChange={(remember) =>
+                        patchLine(rememberProduct(line, remember))
+                      }
                     >
                       {bulk.stored.has(line)
                         ? 'Vendor code saved'
@@ -1068,10 +1070,19 @@ export function VendorScanReview({
                     </Check>
                     {bulk.missingFactor(line) && !line.removed && (
                       <p className={styles.draftHint}>
-                        Enter cases per unit to update this vendor code. A blank
-                        field keeps the saved conversion.
+                        Enter cases per unit and confirm the match to replace
+                        the saved product. Leaving this blank keeps the previous
+                        product and conversion for future invoices.
                       </p>
                     )}
+                    {line.one_time &&
+                      line.confirmed &&
+                      bulk.canRemember(line) && (
+                        <p className={styles.draftHint}>
+                          This invoice only. Future matches and suggestions will
+                          stay unchanged.
+                        </p>
+                      )}
                     {unsavedMatch && (
                       <p>Select Save Draft to keep this match.</p>
                     )}

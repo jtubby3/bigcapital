@@ -178,3 +178,8 @@ it('writes history inside the save transaction and aborts on a history failure',
   expect(history).toHaveBeenCalledTimes(1);
   expect(update).not.toHaveBeenCalled();
 });
+
+it('excludes an invoice-only override, then learns when explicitly promoted', () => {
+  expect(events({}, { oneTime: true, itemId: 9 })).toEqual([]);
+  expect(events({ oneTime: true }, { remember: true })).toHaveLength(1);
+});

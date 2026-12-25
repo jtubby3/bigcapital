@@ -45,6 +45,7 @@ export interface ScanLine {
   removed?: boolean;
   confirmed: boolean;
   remember?: boolean;
+  one_time?: boolean;
   cases_per_unit: string;
 }
 
