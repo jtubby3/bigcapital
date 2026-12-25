@@ -19,7 +19,7 @@ import {
 import { useNotificationsUnreadCount } from '@/hooks/query/notifications';
 import { DRAWERS } from '@/constants/drawers';
 
-function DashboardMobileLayoutInner({
+function DashboardMobileNavigationInner({
   children,
   openGlobalSearch,
 }: { children?: React.ReactNode } & Pick<
@@ -31,7 +31,6 @@ function DashboardMobileLayoutInner({
   const { openDrawer } = useDrawerActions();
   const { closeSidebarSubmenu } = useSidebarSubmnuActions();
   const { data: unreadCount = 0 } = useNotificationsUnreadCount();
-  const [sidebar, content] = React.Children.toArray(children);
 
   useEffect(() => {
     setMenuOpen(false);
@@ -39,7 +38,7 @@ function DashboardMobileLayoutInner({
   }, [location.key, closeSidebarSubmenu]);
 
   return (
-    <div className="mobile-dashboard">
+    <>
       <header className="mobile-dashboard__header">
         <Button
           minimal
@@ -68,7 +67,6 @@ function DashboardMobileLayoutInner({
           onClick={() => openGlobalSearch()}
         />
       </header>
-      <div className="mobile-dashboard__content">{content}</div>
       <nav className="mobile-dashboard__nav" aria-label="Mobile navigation">
         <NavLink exact to="/" activeClassName="is-active">
           <Icon icon="home" aria-hidden="true" />
@@ -105,12 +103,12 @@ function DashboardMobileLayoutInner({
         canEscapeKeyClose
         canOutsideClickClose
       >
-        {sidebar}
+        {children}
       </Drawer>
-    </div>
+    </>
   );
 }
 
-export const DashboardMobileLayout = withUniversalSearchActions(
-  DashboardMobileLayoutInner,
+export const DashboardMobileNavigation = withUniversalSearchActions(
+  DashboardMobileNavigationInner,
 );

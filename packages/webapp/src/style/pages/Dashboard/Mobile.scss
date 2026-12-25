@@ -5,8 +5,7 @@
     --main-sidebar-width: 0px;
     display: flex;
     flex-direction: column;
-    height: 100vh;
-    height: 100dvh;
+    height: 100%;
     width: 100%;
     min-width: 0;
     color: var(--color-datatable-text, #243443);
@@ -36,6 +35,7 @@
       overflow: hidden;
     }
     &__nav {
+      order: 1;
       display: flex;
       flex: 0 0 auto;
       justify-content: space-around;

@@ -2,7 +2,7 @@ import * as FF from 'fp-ts/function';
 import { debounce } from 'lodash';
 import React, { useState, useRef, type CSSProperties } from 'react';
 import SplitPane from 'react-split-pane';
-import { DashboardMobileLayout } from './DashboardMobileLayout';
+import { DashboardMobileNavigation } from './DashboardMobileLayout';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { withDashboard } from '@/containers/Dashboard/withDashboard';
 
@@ -21,6 +21,8 @@ interface SplitPaneWithChildrenProps {
   onChange?: (size: number) => void;
   className?: string;
   style?: CSSProperties;
+  pane1Style?: CSSProperties;
+  resizerStyle?: CSSProperties;
   children?: React.ReactNode;
 }
 
@@ -46,26 +48,44 @@ function DashboardSplitPane({
     debounceSaveSize.current(size);
     setDefaultSize(size);
   };
-  if (isPhone) return <DashboardMobileLayout>{children}</DashboardMobileLayout>;
+  const [sidebar, content] = React.Children.toArray(children);
+  const width = isPhone ? 0 : sidebarExpended ? defaultSize : 50;
+  const hidden = isPhone ? { display: 'none' } : undefined;
 
   return (
-    <SplitPaneComponent
-      allowResize={sidebarExpended}
-      split="vertical"
-      minSize={180}
-      maxSize={300}
-      defaultSize={sidebarExpended ? defaultSize : 50}
-      size={sidebarExpended ? defaultSize : 50}
-      onChange={handleChange}
-      className="primary"
-      style={
-        {
-          '--main-sidebar-width': `${sidebarExpended ? defaultSize : 50}px`,
-        } as CSSProperties
+    <div
+      className={
+        isPhone
+          ? 'dashboard-layout__main mobile-dashboard'
+          : 'dashboard-layout__main'
       }
     >
-      {children}
-    </SplitPaneComponent>
+      {isPhone && (
+        <DashboardMobileNavigation>{sidebar}</DashboardMobileNavigation>
+      )}
+      {/* Keep the same content pane mounted when switching navigation modes. */}
+      <SplitPaneComponent
+        allowResize={!isPhone && sidebarExpended}
+        pane1Style={hidden}
+        resizerStyle={hidden}
+        split="vertical"
+        minSize={180}
+        maxSize={300}
+        defaultSize={width}
+        size={width}
+        onChange={handleChange}
+        className={isPhone ? 'mobile-dashboard__content' : 'primary'}
+        style={
+          {
+            '--main-sidebar-width': `${width}px`,
+          } as CSSProperties
+        }
+      >
+        {/* SplitPane removes null children, so reserve the first slot on phones. */}
+        {isPhone ? <></> : sidebar}
+        {content}
+      </SplitPaneComponent>
+    </div>
   );
 }
 

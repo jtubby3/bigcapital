@@ -20,12 +20,10 @@ import { DashboardUniversalSearch } from '@/containers/UniversalSearch/Dashboard
 function DashboardPreferences() {
   return (
     <div className="dashboard-layout">
-      <div className="dashboard-layout__main">
-        <DashboardSplitPane>
-          <Sidebar />
-          <PreferencesPage />
-        </DashboardSplitPane>
-      </div>
+      <DashboardSplitPane>
+        <Sidebar />
+        <PreferencesPage />
+      </DashboardSplitPane>
     </div>
   );
 }
@@ -36,12 +34,10 @@ function DashboardPreferences() {
 function DashboardAnyPage() {
   return (
     <div className="dashboard-layout">
-      <div className="dashboard-layout__main">
-        <DashboardSplitPane>
-          <Sidebar />
-          <DashboardContent />
-        </DashboardSplitPane>
-      </div>
+      <DashboardSplitPane>
+        <Sidebar />
+        <DashboardContent />
+      </DashboardSplitPane>
     </div>
   );
 }
