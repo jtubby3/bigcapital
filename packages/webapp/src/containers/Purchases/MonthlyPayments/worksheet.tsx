@@ -114,12 +114,14 @@ export function status(v: Vendor) {
 }
 
 export function Remittance({
+  paid,
   company,
   vendor,
   draft,
   currency,
   month,
 }: {
+  paid: boolean;
   company: string;
   vendor: string;
   draft: Draft;
@@ -131,6 +133,7 @@ export function Remittance({
   const t = totals(draft);
   return (
     <article className="mp-letter">
+      {!paid && <span className="mp-watermark">DRAFT</span>}
       <header>
         <strong>{company}</strong>
         <span>

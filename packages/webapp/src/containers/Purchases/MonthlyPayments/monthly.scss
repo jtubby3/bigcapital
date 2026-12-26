@@ -302,11 +302,13 @@
   background: #dce4ec;
   .mp-bar {
     position: sticky;
+    z-index: 1;
     top: 0;
     background: white;
     border-bottom: 1px solid #bfcbd6;
   }
   .mp-letter {
+    position: relative;
     margin: 18px auto;
     max-width: 816px;
     background: white;
@@ -316,6 +318,19 @@
       11pt/1.45 Arial,
       sans-serif;
     color: #152d42;
+  }
+  .mp-watermark {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%) rotate(-30deg);
+    font-size: min(20vw, 140px);
+    font-weight: bold;
+    letter-spacing: 0.06em;
+    color: #ad302a;
+    opacity: 0.18;
+    pointer-events: none;
+    user-select: none;
   }
   .mp-letter header,
   .mp-letter > div,
@@ -399,6 +414,10 @@
     overflow: visible;
     background: white;
     print-color-adjust: exact;
+  }
+  .mp-proof .mp-watermark {
+    // Repeat on every printed page of a long remittance.
+    position: fixed;
   }
   .mp-proof .mp-letter {
     padding: 0;

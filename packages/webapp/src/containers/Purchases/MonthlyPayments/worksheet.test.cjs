@@ -47,10 +47,11 @@ assert.deepEqual(out.totals(draft), {
   bills: 3,
   invalid: false,
 });
-const print = () =>
+const print = (paid = false) =>
   renderToStaticMarkup(
     React.createElement(out.Remittance, {
       draft,
+      paid,
       company: 'Sample Distributor',
       vendor: 'Sample Supplier',
       currency: 'USD',
@@ -67,6 +68,9 @@ for (const str of [
 ])
   assert.ok(print().includes(str), str);
 assert.ok(!print().includes('Private remark'));
+assert.match(print(), />DRAFT</);
+assert.doesNotMatch(print(true), /DRAFT/);
+assert.ok(print(true).includes('5,169.64'));
 draft.rows[3].selected = false;
 assert.equal(out.totals(draft).net, 530605);
 assert.ok(!print().includes('CM-200'));

@@ -107,6 +107,7 @@ test("resizing preserves a vendor draft, invoice PDF and remittance", async ({
     await expect(
       page.getByRole("dialog", { name: "Print preview" }),
     ).toContainText("TEST-42");
+    await expect(page.getByText("DRAFT", { exact: true })).toBeVisible();
   }
   expect(reads).toBe(1);
 });

@@ -640,6 +640,7 @@ function Worksheet({
               </Button>
             </div>
             <Remittance
+              paid={v.paid}
               company={v.company}
               vendor={v.name}
               draft={draft}
