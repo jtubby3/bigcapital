@@ -1,7 +1,7 @@
 import { useCustomerReturnTo } from '@/hooks/useCustomerReturnTo';
 import { Intent } from '@blueprintjs/core';
 import { css } from '@emotion/css';
-import { Formik, Form, FormikHelpers } from 'formik';
+import { Formik, Form, FormikHelpers, type FormikProps } from 'formik';
 import * as FF from 'fp-ts/function';
 import { sumBy, isEmpty, defaultTo } from 'lodash';
 import React from 'react';
@@ -13,14 +13,15 @@ import {
 } from './components';
 import { InvoiceTemplateDefaultsSync } from './InvoiceTemplateDefaultsSync';
 import { InvoiceEntryWorkspace } from './InvoiceEntryWorkspace';
-import { downloadInvoiceDocument } from './invoiceWorkflow';
-import { DRAWERS } from '@/constants/drawers';
+import type { InvoiceDocumentAction } from './invoiceWorkflow';
 import {
-  useAuthToken,
-  useAuthOrganizationId,
-  useDrawerActions,
-  useDialogActions,
-} from '@/hooks/state';
+  fetchSaleInvoicePdf,
+  fetchSaleInvoicePackingSlipPdf,
+} from '@bigcapital/sdk-ts';
+import { useApiFetcher } from '@/hooks/useRequest';
+import { downloadFile } from '@/hooks/useDownloadFile';
+import { DRAWERS } from '@/constants/drawers';
+import { useDrawerActions, useDialogActions } from '@/hooks/state';
 import { InvoiceFloatingActions } from './InvoiceFloatingActions';
 import {
   getCreateInvoiceFormSchema,
@@ -58,8 +59,8 @@ function InvoiceFormRoot({}: InvoiceFormRootProps) {
   const history = useHistory();
   const customerReturnTo = useCustomerReturnTo();
   const { state: customerLocation } = useLocation<{ customerId?: number }>();
-  const token = useAuthToken();
-  const organizationId = useAuthOrganizationId();
+  const fetcher = useApiFetcher();
+  const formRef = React.useRef<FormikProps<InvoiceFormValues>>(null);
   const { openDrawer } = useDrawerActions();
   const { openDialog } = useDialogActions();
 
@@ -128,6 +129,29 @@ function InvoiceFormRoot({}: InvoiceFormRootProps) {
             }
           : {}),
       };
+  const openDocument = async (id: number, action: InvoiceDocumentAction) => {
+    if (action === 'invoice-preview' || action === 'packing-slip-preview') {
+      openDialog('invoice-pdf-preview', {
+        invoiceId: id,
+        documentType: action === 'invoice-preview' ? 'invoice' : 'packing-slip',
+      });
+      return;
+    }
+    try {
+      const fetchPdf =
+        action === 'invoice-pdf'
+          ? fetchSaleInvoicePdf
+          : fetchSaleInvoicePackingSlipPdf;
+      const { blob, filename } = await fetchPdf(fetcher, id);
+      downloadFile(blob, filename, 'application/pdf');
+    } catch {
+      AppToaster.show({
+        message: 'Unable to download the PDF. Please try again.',
+        intent: Intent.DANGER,
+      });
+    }
+  };
+
   // Handles form submit.
   const handleSubmit = (
     values: InvoiceFormValues,
@@ -171,40 +195,23 @@ function InvoiceFormRoot({}: InvoiceFormRootProps) {
       });
       setSubmitting(false);
 
+      // Only mark the submitted version clean. Keep edits typed during the request.
+      if (
+        !isNewMode &&
+        !submitPayload?.redirect &&
+        !submitPayload?.resetForm &&
+        formRef.current?.values === values
+      ) {
+        resetForm({ values });
+      }
       const savedId = invoice?.id ?? created?.id;
       if (submitPayload?.action && savedId) {
         if (isNewMode)
           history.replace(`/invoices/${savedId}/edit`, customerLocation);
         if (submitPayload.action === 'review-email') {
           openDrawer(DRAWERS.INVOICE_SEND_MAIL, { invoiceId: savedId });
-        } else if (
-          submitPayload.action === 'packing-slip-preview' ||
-          submitPayload.action === 'invoice-preview'
-        ) {
-          openDialog('invoice-pdf-preview', {
-            invoiceId: savedId,
-            documentType:
-              submitPayload.action === 'packing-slip-preview'
-                ? 'packing-slip'
-                : 'invoice',
-          });
         } else {
-          try {
-            await downloadInvoiceDocument(
-              savedId,
-              submitPayload.action,
-              token || '',
-              organizationId || '',
-            );
-          } catch (error) {
-            AppToaster.show({
-              message:
-                error instanceof Error
-                  ? error.message
-                  : 'Unable to generate the document.',
-              intent: Intent.DANGER,
-            });
-          }
+          await openDocument(savedId, submitPayload.action);
         }
         return;
       }
@@ -262,6 +269,7 @@ function InvoiceFormRoot({}: InvoiceFormRootProps) {
 
   return (
     <Formik<InvoiceFormValues>
+      innerRef={formRef}
       validationSchema={
         isNewMode ? CreateInvoiceFormSchema : EditInvoiceFormSchema
       }
@@ -294,7 +302,7 @@ function InvoiceFormRoot({}: InvoiceFormRootProps) {
           </PageForm.Body>
 
           <PageForm.Footer>
-            <InvoiceFloatingActions />
+            <InvoiceFloatingActions onDocument={openDocument} />
           </PageForm.Footer>
 
           {/*---------- Dialogs ----------*/}

@@ -49,6 +49,8 @@ jobs:
         run: node --test packages/webapp/src/containers/Purchases/Bills/VendorInvoiceScans/priceHistory.test.cjs
       - name: Packing-slip UI interaction checks
         run: node packages/webapp/src/containers/Sales/Invoices/PackingSlips/PackingSlipsPage.selfcheck.cjs && node packages/webapp/src/containers/Sales/Invoices/PackingSlips/PackingSlipCorrectionMemory.selfcheck.cjs
+      - name: Invoice PDF save confirmation checks
+        run: node --test packages/webapp/src/containers/Sales/Invoices/InvoiceForm/invoiceDocumentActions.test.cjs
       - name: Invoice opening focus checks
         run: node packages/webapp/src/containers/Sales/Invoices/InvoiceForm/InvoiceItemsEntriesEditorField.selfcheck.cjs
       - name: Customer control and attachment checks

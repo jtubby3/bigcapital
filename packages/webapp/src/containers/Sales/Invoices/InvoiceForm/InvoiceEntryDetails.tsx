@@ -11,9 +11,9 @@ import { useCustomerUpdateExRate } from '@/containers/Entries/withExRateItemEntr
 import { useCustomer } from '@/hooks/query';
 
 export function InvoiceEntryDetails() {
-  const { values, setFieldValue, setFieldTouched } =
+  const { values, initialValues, setFieldValue, setFieldTouched } =
     useFormikContext<InvoiceFormValues>();
-  const { customers } = useInvoiceFormContext();
+  const { customers, isNewMode } = useInvoiceFormContext();
   const { data: customer } = useCustomer(
     values.customerId ? Number(values.customerId) : undefined,
   );
@@ -54,10 +54,25 @@ export function InvoiceEntryDetails() {
   ]);
 
   useEffect(() => {
+    // Loading an existing invoice must preserve its recorded due date.
+    if (
+      !isNewMode &&
+      values.invoiceDate === initialValues.invoiceDate &&
+      values.paymentTermsDays === initialValues.paymentTermsDays
+    ) {
+      if (
+        values.dueDate !== initialValues.dueDate &&
+        values.paymentTermsDays !== ''
+      )
+        setFieldValue('dueDate', initialValues.dueDate, false);
+      return;
+    }
     const dueDate = invoiceDueDate(values.invoiceDate, values.paymentTermsDays);
     if (dueDate && dueDate !== values.dueDate)
       setFieldValue('dueDate', dueDate, false);
   }, [
+    isNewMode,
+    initialValues,
     values.invoiceDate,
     values.paymentTermsDays,
     values.dueDate,

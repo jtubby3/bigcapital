@@ -5,6 +5,7 @@ import { omit, first, sumBy } from 'lodash';
 import moment from 'moment';
 import React from 'react';
 import intl from 'react-intl-universal';
+import { customerAddressText } from './invoiceWorkflow';
 import { useInvoiceFormContext } from './InvoiceFormProvider';
 import type { SaleInvoice, CreateSaleInvoiceBody } from '@bigcapital/sdk-ts';
 import { AppToaster } from '@/components';
@@ -183,6 +184,16 @@ export function transformToEditForm(
   return {
     ...defaultInvoice,
     ...(transformToForm(invoice, defaultInvoice) as Partial<InvoiceFormValues>),
+    // Include the customer defaults in Formik's baseline so loading them isn't an edit.
+    ...(invoice.customer && {
+      billingAddressText:
+        invoice.billingAddressText ??
+        customerAddressText(invoice.customer, 'billing'),
+      shippingAddressText:
+        invoice.shippingAddressText ??
+        customerAddressText(invoice.customer, 'shipping'),
+      recipientEmail: invoice.recipientEmail || invoice.customer.email || '',
+    }),
     paymentTermsDays:
       invoice.paymentTermsDays == null ? '' : String(invoice.paymentTermsDays),
     inclusiveExclusiveTax: invoice.isInclusiveTax
