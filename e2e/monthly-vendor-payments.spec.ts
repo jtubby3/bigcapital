@@ -89,20 +89,17 @@ test("resizing preserves a vendor draft, invoice PDF and remittance", async ({
   await check.fill("TEST-42");
   await resize(390);
   await expect(check).toHaveValue("TEST-42");
+  const attachment = page.waitForResponse("**/api/attachments/original-23");
   await page.locator(".mp-root tbody tr").first().locator("td").nth(1).click();
   const frame = page.locator('iframe[title="INV-23.pdf"]');
   await expect(frame).toBeVisible();
+  // Validate the delivered bytes without re-fetching a blob URL under CSP.
+  expect((await (await attachment).body()).equals(pdf)).toBe(true);
   const url = await frame.getAttribute("src");
+  expect(url).toMatch(/^blob:/);
   await resize(1440);
   await expect(frame).toHaveAttribute("src", url!);
-  const bytes = await frame.evaluate(async (el) =>
-    Array.from(
-      new Uint8Array(
-        await (await fetch(el.getAttribute("src")!)).arrayBuffer(),
-      ),
-    ),
-  );
-  expect(Buffer.from(bytes).equals(pdf)).toBe(true);
+  await expect(frame).toBeVisible();
   await page.getByRole("button", { name: "Close", exact: true }).last().click();
   await page.getByRole("button", { name: "Print remittance" }).click();
   for (const width of [767, 768]) {
