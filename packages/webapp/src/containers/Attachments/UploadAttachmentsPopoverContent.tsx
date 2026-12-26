@@ -27,6 +27,7 @@ export type AttachmentFileLoaded = AttachmentFile;
 export type AttachmentFileLoading = AttachmentFile & { loading: boolean };
 
 interface UploadAttachmentsPopoverContentProps {
+  maxFiles?: number;
   initialValue?: AttachmentFile[];
   value?: AttachmentFile[];
   onChange?: (value: AttachmentFile[]) => void;
@@ -40,6 +41,7 @@ interface UploadAttachmentsPopoverContentProps {
  * @param {UploadAttachmentsPopoverContentProps}
  */
 export function UploadAttachmentsPopoverContent({
+  maxFiles,
   initialValue,
   value,
   onChange,
@@ -127,6 +129,17 @@ export function UploadAttachmentsPopoverContent({
             dropzoneProps={{
               multiple: true,
               onDrop: (files) => {
+                if (maxFiles !== undefined) {
+                  const remaining = Math.max(0, maxFiles - filesRef.current.length);
+                  if (files.length > remaining) {
+                    setUploadError(
+                      remaining === 0
+                        ? 'Attachment limit reached. Remove a file before adding another.'
+                        : `Choose up to ${remaining} more ${remaining === 1 ? 'file' : 'files'}. No files from this selection were uploaded.`,
+                    );
+                    return;
+                  }
+                }
                 setUploadError('');
                 return Promise.all(files.map(uploadFile));
               },
