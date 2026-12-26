@@ -11,7 +11,7 @@ import { useHistory, useLocation } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AbilitySubject, BillAction } from '@/constants/abilityOption';
 import { DRAWERS } from '@/constants/drawers';
-import { billsKeys } from '@/hooks/query/bills/query-keys';
+import { invalidateBillQueries } from '@/hooks/query/bills/queries';
 import { useAuthOrganizationId } from '@/hooks/state';
 import { useAbilityContext } from '@/hooks/utils';
 import {
@@ -352,8 +352,17 @@ function VendorScanWorkspace({
   });
   const scanQuery = useQuery({
     queryKey: [...key, 'scan', id],
-    queryFn: async ({ signal }) =>
-      (await http.get<Scan>(`/${id}`, { signal })).data,
+    queryFn: async ({ signal, queryKey }) => {
+      const { data } = await http.get<Scan>(`/${id}`, { signal });
+      // A refetch can be the first confirmation when the post response was lost.
+      if (
+        data.status === 'posted' &&
+        client.getQueryData<Scan>(queryKey)?.status === 'review'
+      ) {
+        invalidateBillQueries(client);
+      }
+      return data;
+    },
     refetchInterval: (query) => (pending(query.state.data) ? 2000 : 10000),
     enabled: Boolean(id && canView),
     retry: false,
@@ -371,7 +380,7 @@ function VendorScanWorkspace({
     client.setQueryData(queryKey, value);
     void client.invalidateQueries({ queryKey: [...key, 'list'] });
     if (value.status === 'posted') {
-      void client.invalidateQueries({ queryKey: billsKeys.all() });
+      invalidateBillQueries(client);
     }
   }
   async function run(action: () => Promise<void>) {

@@ -30,7 +30,7 @@ import type {
   BillPaymentTransactionsResponse,
 } from '@bigcapital/sdk-ts';
 
-const commonInvalidateQueries = (
+export const invalidateBillQueries = (
   queryClient: ReturnType<typeof useQueryClient>,
 ) => {
   queryClient.invalidateQueries({ queryKey: billsKeys.all() });
@@ -47,7 +47,7 @@ export function useCreateBill(
   return useMutation({
     ...props,
     mutationFn: (values: CreateBillBody) => createBill(fetcher, values),
-    onSuccess: () => commonInvalidateQueries(queryClient),
+    onSuccess: () => invalidateBillQueries(queryClient),
   });
 }
 
@@ -62,7 +62,7 @@ export function useEditBill(
     mutationFn: ([id, values]: [number, EditBillBody]) =>
       editBill(fetcher, id, values),
     onSuccess: (_data, [id]) => {
-      commonInvalidateQueries(queryClient);
+      invalidateBillQueries(queryClient);
       queryClient.invalidateQueries({ queryKey: billsKeys.detail(id) });
     },
   });
@@ -76,7 +76,7 @@ export function useOpenBill(props?: UseMutationOptions<void, Error, number>) {
     ...props,
     mutationFn: (id: number) => openBill(fetcher, id),
     onSuccess: (_data, id) => {
-      commonInvalidateQueries(queryClient);
+      invalidateBillQueries(queryClient);
       queryClient.invalidateQueries({ queryKey: billsKeys.detail(id) });
     },
   });
@@ -90,7 +90,7 @@ export function useDeleteBill(props?: UseMutationOptions<void, Error, number>) {
     ...props,
     mutationFn: (id: number) => deleteBill(fetcher, id),
     onSuccess: (_data, id) => {
-      commonInvalidateQueries(queryClient);
+      invalidateBillQueries(queryClient);
       queryClient.invalidateQueries({ queryKey: billsKeys.detail(id) });
     },
   });
@@ -120,7 +120,7 @@ export function useBulkDeleteBills(
     ...props,
     mutationFn: (payload: BulkDeleteBillsPayload) =>
       bulkDeleteBills(fetcher, toBulkDeleteBody(payload)),
-    onSuccess: () => commonInvalidateQueries(queryClient),
+    onSuccess: () => invalidateBillQueries(queryClient),
   });
 }
 
